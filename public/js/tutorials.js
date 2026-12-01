@@ -424,7 +424,7 @@ export const CHAPTERS = [
           'Serverboy opens: choose <b>Look and manage</b> (or <b>Only look</b>) and click <b>Allow</b>.',
           'In a chat, turn on the Serverboy connector and ask away.',
         ],
-        tip: 'For Claude Code, Cursor and other agents, make a token on the AI connector page instead; it shows the command to paste.',
+        tip: 'For Claude Code, Cursor and other agents, make a token on the AI connector page instead; it shows the command to paste. Working on one website? Use its own address from "Your website addresses": the AI then works only on that website, with your login.',
       },
       { h: 'Staying in control', list: ['Everyone on the team can connect their own AI. It can only do what that person\'s role allows.', 'The owner decides who may use it: turn it off for the whole team (Administration → Settings) or for one person (Administration → Users). Their tokens and apps stop working right away.', 'Everything the AI changes is in the activity log, marked "(via AI: …)".', '"Only look" access cannot change anything.', 'Disconnect an app or revoke a token any time on the AI connector page.'] },
     ],

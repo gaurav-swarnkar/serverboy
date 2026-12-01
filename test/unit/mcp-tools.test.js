@@ -44,3 +44,16 @@ test('website file tools follow the "files" permission and the token access', ()
   const noFiles = names({ isOwner: false, permissions: ['sites'] }, 'manage');
   assert.ok(!noFiles.includes('write_website_file'));
 });
+
+test('a website address works on that website only, and checks the person can see it', async () => {
+  const { _space } = require('../../lib/mcp');
+  const sites = { s1: [{ name: 'dev-priya.example', serverNames: ['dev-priya.example'], root: '/var/www/dev-priya.example/public_html' }], s2: [] };
+  const c = { user: { username: 'priya' }, api: async (m, p) => (p === '/servers' ? [{ id: 's1', name: 'vmcore' }, { id: 's2', name: 'other' }] : { sites: sites[p.split('/')[2]] }) };
+  const r = await _space.resolveSpace(c, { site: 'dev-priya.example' });
+  assert.equal(r.serverId, 's1');
+  assert.deepEqual(_space.inSpace({ path: 'index.html' }, r), { path: 'index.html', site: 'dev-priya.example', server: 's1' });
+  assert.throws(() => _space.inSpace({ site: 'shop.example' }, r), /only on dev-priya\.example/);
+  await assert.rejects(_space.resolveSpace(c, { site: 'not-mine.example' }), /cannot see that website/);
+  const names = _space.spaceTools(developer, { access: 'manage' }, { site: 'x' }).map((t) => t.name);
+  assert.ok(names.includes('write_website_file') && !names.includes('call_api') && !names.includes('service_action'));
+});

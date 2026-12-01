@@ -27,6 +27,11 @@ export async function render(el) {
       <div class="row" style="flex-wrap:nowrap"><input class="mono" readonly value="${esc(url)}" style="flex:1"><button data-act="copyUrl">Copy</button></div>
       ${https ? '' : '<div class="notice warn" style="margin:10px 0 0">Serverboy is not opened over HTTPS here. Claude.ai and most AI apps need an <b>https://</b> address: open Serverboy through its HTTPS address (the install command sets one up).</div>'}
     </div>
+    <div class="card" style="margin-bottom:14px" id="ai-spaces">
+      <h3 style="margin-top:0">Your website addresses</h3>
+      <p class="small muted" style="margin-top:0">One connector address per website. Connect it like the address above: the AI signs in with your own Serverboy login, works only on that website (its files, test mode, HTTPS, and the APIs and databases you have), and never has to guess which website or endpoint to use. Use it when you work on one website.</p>
+      <div id="ai-space-list">${loadingHtml()}</div>
+    </div>
     <div class="grid grid-2" style="align-items:start">
       <div class="card">
         <h3 style="margin-top:0">Connect Claude (claude.ai and the Claude apps)</h3>
@@ -62,6 +67,45 @@ export async function render(el) {
       <table class="small"><tbody>${TOOLS.map(([k, v]) => `<tr><td style="width:120px"><b>${k}</b></td><td>${v}</td></tr>`).join('')}</tbody></table>
       <p class="small muted" style="margin-bottom:0">It acts as you: your role, and only your websites and databases. "Only look" tokens cannot change anything. It can never make tokens, change passwords or log in as someone else, and Serverboy's self-protection still applies. Everything it changes appears in the activity log with "(via AI: …)".</p>
     </div>`;
+
+  // The websites this person can see, each with its own connector address.
+  async function loadSpaces() {
+    const box = el.querySelector('#ai-space-list');
+    let servers;
+    try {
+      servers = await api('/servers');
+    } catch (err) {
+      box.innerHTML = errorHtml(err);
+      return;
+    }
+    const scope = user.isOwner ? 'all' : user.scope?.sites;
+    const level = (sid, name) => (scope === 'all' || !Array.isArray(scope) ? 'edit' : scope.find((x) => x.s === sid && x.n === name)?.l || 'view');
+    const rows = [];
+    for (const sv of servers) {
+      const r = await api(`/servers/${encodeURIComponent(sv.id)}/sites`).catch(() => null);
+      for (const st of r?.sites || []) {
+        const dupe = servers.length > 1 ? `?server=${encodeURIComponent(sv.name)}` : '';
+        rows.push({ server: sv.name, site: st.name, url: `${location.origin}/mcp/site/${encodeURIComponent(st.name)}${dupe}`, level: level(sv.id, st.name), files: !st.proxy });
+      }
+    }
+    if (!rows.length) {
+      box.innerHTML = '<div class="empty">No websites you can work on yet. The owner gives you websites under Administration → Users.</div>';
+      return;
+    }
+    box.innerHTML = `<div class="table-wrap"><table><thead><tr><th>Website</th>${servers.length > 1 ? '<th>Server</th>' : ''}<th>Connector address</th><th></th></tr></thead><tbody>${rows
+      .map(
+        (x) => `<tr><td><b>${esc(x.site)}</b><div class="small muted">${x.level === 'edit' ? 'you can change it' : 'view only'}${x.files ? '' : ' · an app on a port (no files)'}</div></td>
+        ${servers.length > 1 ? `<td>${esc(x.server)}</td>` : ''}
+        <td><input class="mono" readonly value="${esc(x.url)}" style="width:100%;min-width:260px"></td>
+        <td class="actions"><button class="btn-sm" data-copy="${esc(x.url)}">Copy</button><button class="btn-sm" data-copy="${esc(`claude mcp add --transport http serverboy-${x.site.split('.')[0]} ${x.url} \\\n  --header "Authorization: Bearer YOUR_TOKEN"`)}" title="Claude Code command (with a token from + New token)">Claude Code</button></td></tr>`,
+      )
+      .join('')}</tbody></table></div>`;
+  }
+  el.querySelector('#ai-spaces').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-copy]');
+    if (b) copy(b.dataset.copy);
+  });
+  loadSpaces();
 
   const list = el.querySelector('#ai-list');
   async function load() {

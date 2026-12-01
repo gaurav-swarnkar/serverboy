@@ -155,3 +155,21 @@ test('only the owner decides who may use the AI connector; AI tokens cannot chan
   assert.equal((await api('/api/ai-settings', 'PUT', { team: 'yes' })).status, 400);
   await api('/api/ai-settings', 'PUT', { team: true });
 });
+
+test('website addresses: /mcp/site/<site> has its own OAuth metadata and only website tools', async () => {
+  const r = await fetch(`${base}/mcp/site/shop.example.com`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }) });
+  assert.equal(r.status, 401);
+  assert.match(r.headers.get('www-authenticate'), /oauth-protected-resource\/mcp\/site\/shop\.example\.com"/);
+  const pr = await (await fetch(`${base}/.well-known/oauth-protected-resource/mcp/site/shop.example.com`)).json();
+  assert.equal(pr.resource, `${base}/mcp/site/shop.example.com`);
+  const list = await fetch(`${base}/mcp/site/shop.example.com`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${manageToken}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) });
+  const tools = (await list.json()).result.tools;
+  const names = tools.map((t) => t.name);
+  assert.ok(names.includes('write_website_file') && names.includes('my_access'));
+  assert.ok(!names.includes('call_api') && !names.includes('run_command') && !names.includes('create_website'));
+  const w = tools.find((t) => t.name === 'write_website_file');
+  assert.ok(!('site' in w.inputSchema.properties) && !('server' in w.inputSchema.properties), 'the website is filled in');
+  assert.ok(!w.inputSchema.required.includes('site'));
+  const bad = await fetch(`${base}/mcp/site/bad%20name`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${manageToken}` }, body: '{}' });
+  assert.equal(bad.status, 404);
+});

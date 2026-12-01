@@ -97,7 +97,7 @@ then `sudo systemctl restart serverboy`.
 
 ## AI connector (MCP)
 
-Manage Serverboy by chatting with Claude or any other AI agent that speaks the Model Context Protocol. Open **AI connector** (menu → Preference) for the address, `https://<your-serverboy>/mcp`.
+Manage Serverboy by chatting with Claude or any other AI agent that speaks the Model Context Protocol. Open **AI connector** (menu → Preference) for the address, `https://<your-serverboy>/mcp`. Each person also gets **one address per website** (`https://<your-serverboy>/mcp/site/<website>`, listed under *Your website addresses*): the AI signs in with that person's login and works only on that website, including its files (list, read, write, delete), test mode, HTTPS and its APIs.
 
 - **Claude (claude.ai, desktop and mobile apps):** Settings → Connectors → **Add custom connector** → name *Serverboy*, the address above → **Connect**. Serverboy asks you to log in and approve (**Look and manage** or **Only look**). This uses OAuth 2.1 with PKCE; the app gets a 1-hour token that renews itself.
 - **Claude Code:** make a token on the AI connector page, then
