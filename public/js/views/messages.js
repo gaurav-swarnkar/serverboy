@@ -6,9 +6,20 @@ import { refreshUnread } from '../updates.js';
 
 export async function render(el, { rest }) {
   el.innerHTML = `<div class="page-head"><div><h1>Messages</h1><div class="sub">${session.user.isOwner ? 'Write to one person, a few, or the whole team.' : 'Messages from the owner. You can reply, or write to the owner.'}</div></div>
-    <a class="btn btn-primary" href="#/messages/new">${session.user.isOwner ? '✉ New message' : '✉ Message the owner'}</a></div>
+    <div class="row">${session.user.isOwner ? '<button id="msg-clear" title="Delete the alert messages Serverboy sent you (health, backups…)">Delete Serverboy alerts</button>' : ''}<a class="btn btn-primary" href="#/messages/new">${session.user.isOwner ? '✉ New message' : '✉ Message the owner'}</a></div></div>
     <div id="msg-body">${loadingHtml()}</div>`;
   const body = el.querySelector('#msg-body');
+  el.querySelector('#msg-clear')?.addEventListener('click', async () => {
+    const n = (list || []).filter((m) => m.from.id === 'serverboy').length;
+    if (!n) return toast('There are no Serverboy alerts', 'ok');
+    if (!(await confirmDialog(`Delete all ${n} alert message(s) from Serverboy? Messages from people are kept. Problems that still exist stay on the server dashboard.`, { danger: true, confirmLabel: 'Delete alerts' }))) return;
+    const r = await run(null, () => api('/messages/from-serverboy', { method: 'DELETE' }));
+    if (r) {
+      toast(`Deleted ${r.deleted} alert message(s)`, 'ok');
+      location.hash = '#/messages';
+      render(el, { rest: [] });
+    }
+  });
   let list;
   let people;
   try {

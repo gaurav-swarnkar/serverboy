@@ -130,3 +130,38 @@ test('state is saved, so a restart does not repeat alerts', async () => {
   assert.match(saved, /d\.com/);
   assert.match(saved, /alertedAt/);
 });
+
+test('reminders come after 1, 3 and 7 days, then weekly, in the same conversation', async () => {
+  const realNow = Date.now;
+  let t = realNow();
+  Date.now = () => t;
+  try {
+    unreachable = false;
+    problems = [];
+    await check();
+    sent.length = 0;
+    problems = [site('slow.com')];
+    await check();
+    await check();
+    assert.equal(sent.length, 1);
+    const thread = sent[0].thread;
+    assert.ok(thread && thread.includes('site:slow.com'));
+    const day = 86400e3;
+    const remindersAt = [];
+    for (let d = 1; d <= 21; d++) {
+      t += day + 60e3;
+      const before = sent.length;
+      await check();
+      if (sent.length > before) remindersAt.push(d);
+    }
+    assert.deepEqual(remindersAt, [1, 3, 7, 14, 21]);
+    assert.ok(sent.slice(1).every((a) => a.thread === thread && /Still not fixed/.test(a.title)));
+    assert.match(sent[sent.length - 1].title, /21 days/);
+    problems = [];
+    await check();
+    assert.equal(sent[sent.length - 1].kind, 'fixed');
+    assert.equal(sent[sent.length - 1].thread, thread);
+  } finally {
+    Date.now = realNow;
+  }
+});

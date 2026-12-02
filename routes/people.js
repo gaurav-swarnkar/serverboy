@@ -197,6 +197,14 @@ router.post('/messages/:msgId/reply', async (req, res) => {
   res.json({ ok: true });
 });
 
+// Owner: delete all of Serverboy's own alert messages at once (optionally only the read ones).
+router.delete('/messages/from-serverboy', async (req, res) => {
+  if (!req.user.isOwner) throw new HttpError(403, 'Only the owner can delete messages.');
+  const col = await messages();
+  const r = await col.deleteMany({ fromId: 'serverboy', ...(req.query.read === '1' ? { readBy: idOf(req.user) } : {}) });
+  res.json({ ok: true, deleted: r.deletedCount });
+});
+
 router.delete('/messages/:msgId', async (req, res) => {
   if (!req.user.isOwner) throw new HttpError(403, 'Only the owner can delete messages.');
   const { col, m } = await findMessage(req);
