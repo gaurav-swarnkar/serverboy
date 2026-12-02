@@ -1,6 +1,7 @@
 // Websites: Nginx virtual hosts + free SSL with certbot.
 const path = require('path').posix;
 const express = require('express');
+const trashBin = require('../lib/site-trash');
 const ssh = require('../lib/ssh');
 const nginx = require('../lib/nginx');
 const jobs = require('../lib/jobs');
@@ -33,7 +34,35 @@ router.post('/sites', async (req, res) => {
   // Every new website starts in test mode until the owner makes it live.
   const site = await nginx.createSite(req.params.id, { ...body, aliases, restrictRoot: !req.user.isOwner, testMode: true });
   team.audit({ user: req.user.username, ip: req.ip, action: `Created website ${site.domain} (test mode)` });
-  res.json(site);
+  // A website created again after a delete: API servers that still point to it get their routes back.
+  let apis = null;
+  try {
+    apis = await trashBin.reconnectApis(req.params.id, site.domain);
+  } catch (err) {
+    apis = { error: err.message };
+  }
+  res.json({ ...site, apis });
+});
+
+// ---------- Recently deleted websites (30 days) ----------
+
+router.get('/sites/trash', async (req, res) => {
+  scope.requireSite(req, null, 'all');
+  res.json(await trashBin.list(req.params.id));
+});
+
+router.post('/sites/trash/:tid/restore', async (req, res) => {
+  scope.requireSite(req, null, 'all');
+  const r = await trashBin.restore(req.params.id, req.params.tid, { replace: req.body?.replace === true, by: req.user.username });
+  team.audit({ user: req.user.username, ip: req.ip, action: `Restored the deleted website ${r.name}${r.apis?.routes ? ` with ${r.apis.routes} API route(s)` : ''}` });
+  res.json(r);
+});
+
+router.delete('/sites/trash/:tid', async (req, res) => {
+  scope.requireSite(req, null, 'all');
+  await trashBin.forget(req.params.id, req.params.tid);
+  team.audit({ user: req.user.username, ip: req.ip, action: `Deleted a website from Recently deleted for good (${req.params.tid})` });
+  res.json({ ok: true });
 });
 
 router.get('/sites/:name/config', async (req, res) => {
@@ -86,19 +115,12 @@ router.post('/sites/:name/test-mode', async (req, res) => {
 router.delete('/sites/:name', async (req, res) => {
   scope.requireSite(req, req.params.name, 'all');
   await protect.checkSite(req.params.id, req.params.name, 'deleted');
-  const file = nginx.siteFile(req.params.name);
-  const name = path.basename(file);
-  const serverId = req.params.id;
-  let removeRoot = '';
-  if (req.body?.deleteFiles) {
-    const r = await ssh.exec(serverId, `grep -m1 -E '^\\s*root\\s' ${q(file)} | sed -E 's/^\\s*root\\s+//; s/;.*//'`, { sudo: true });
-    const root = r.stdout.trim();
-    // Only remove web roots that live under /var/www/<site>.
-    if (root.startsWith(`/var/www/${name}`)) removeRoot = ` && rm -rf -- ${q(`/var/www/${name}`)}`;
-  }
-  await ssh.exec(serverId, `rm -f ${q(path.join(nginx.ENABLED, name))} ${q(file)} ${q(`/etc/nginx/serverboy/test-mode/${name}.conf`)}${removeRoot}`, { sudo: true, check: true });
-  await nginx.testAndReload(serverId);
-  res.json({ ok: true });
+  const name = path.basename(nginx.siteFile(req.params.name));
+  // Not removed: moved to Recently deleted for 30 days (with its files if chosen), so it can be
+  // restored with its settings, test mode and API folder.
+  const meta = await trashBin.trash(req.params.id, name, { withFiles: Boolean(req.body?.deleteFiles), by: req.user.username });
+  team.audit({ user: req.user.username, ip: req.ip, action: `Deleted website ${name}${meta.files ? ' and its files' : ''} (kept in Recently deleted for ${trashBin.KEEP_DAYS} days)` });
+  res.json({ ok: true, trash: meta.id, keepDays: trashBin.KEEP_DAYS });
 });
 
 router.post('/sites/:name/ssl', async (req, res) => {

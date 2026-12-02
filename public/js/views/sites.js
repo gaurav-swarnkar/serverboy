@@ -11,9 +11,30 @@ export async function render(el, { server }) {
     </div>
     <div class="notice">New websites start in <b>test mode</b>: visitors see "Coming soon" and search engines stay away. Your team opens it with the preview link. ${can('owner') ? 'Click <b>Make live</b> when it is ready.' : 'The owner makes it live.'}</div>
     <div class="notice">Before adding a domain, create an <b>A record</b> at your domain registrar pointing to <span class="mono">${esc(server.host)}</span>, and allow ports <b>80</b> and <b>443</b> in the Azure VM's Networking settings.</div>
-    <div class="card flush"><div id="list">${loadingHtml()}</div></div>`;
+    <div class="card flush"><div id="list">${loadingHtml()}</div></div>
+    ${hasAll('sites') ? '<div class="card flush" style="margin-top:14px" id="trash-card" hidden><div class="card-head"><h3 style="margin:0">Recently deleted</h3><span class="small muted">Kept for 30 days. Restore brings back the settings, test mode, the API folder and (if they were deleted) the files.</span></div><div id="trash"></div></div>' : ''}`;
 
   const list = el.querySelector('#list');
+  const fmtWhen = (iso) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  let trash = [];
+  async function loadTrash() {
+    const card = el.querySelector('#trash-card');
+    if (!card) return;
+    try {
+      trash = await api(`${base}/sites/trash`);
+    } catch {
+      trash = [];
+    }
+    card.hidden = !trash.length;
+    el.querySelector('#trash').innerHTML = `<div class="table-wrap"><table><thead><tr><th>Website</th><th>Deleted</th><th>With it</th><th></th></tr></thead><tbody>${trash
+      .map(
+        (t, i) => `<tr><td><b>${esc(t.name)}</b><div class="small muted">${esc((t.serverNames || []).join(', '))}</div></td>
+        <td class="small">${fmtWhen(t.deletedAt)}${t.by ? ` by ${esc(t.by)}` : ''}<div class="muted">kept until ${fmtWhen(t.keepUntil)}</div></td>
+        <td class="small">${[t.files ? 'its files' : t.root ? 'files were kept in place' : `app ${esc(t.proxy || '')}`, t.apiServers?.length ? `API folder (${t.apiServers.map(esc).join(', ')})` : '', t.ssl ? 'HTTPS' : '', t.testMode ? 'test mode' : ''].filter(Boolean).join(' · ')}</td>
+        <td class="actions"><button class="btn-sm btn-primary" data-action="restore" data-i="${i}">Restore</button><button class="btn-sm btn-danger" data-action="forget" data-i="${i}">Delete for good</button></td></tr>`,
+      )
+      .join('')}</tbody></table></div>`;
+  }
 
   const previewUrl = (s) => `${s.ssl ? 'https' : 'http'}://${s.serverNames[0]}/__serverboy-preview?t=${s.previewToken}`;
 
@@ -79,7 +100,7 @@ export async function render(el, { server }) {
         submit: (v) => api(`${base}/sites`, { method: 'POST', body: v }),
       });
       if (created) {
-        toast(`Website ${created.domain} created in test mode. Use Preview to see it.`, 'ok');
+        toast(`Website ${created.domain} created in test mode. Use Preview to see it.${created.apis?.routes ? ` Its API folder is back: ${created.apis.routes} API route(s) from ${created.apis.servers.join(', ')}.` : ''}`, 'ok', created.apis?.routes ? 9000 : undefined);
         load();
       }
     },
@@ -158,18 +179,44 @@ export async function render(el, { server }) {
     },
     remove: async ({ i }) => {
       const s = sites[i];
+      // What goes offline with it: the APIs in its API folder.
+      const apiServers = await api(`${base}/mongo/apis`).then((l) => l.filter((x) => x.site === s.name && !x.copyOf)).catch(() => []);
+      const apiCount = apiServers.reduce((n, x) => n + (x.apis || []).length, 0);
       const v = await formDialog({
         title: `Delete ${s.name}?`,
-        intro: 'The Nginx configuration is removed and the site goes offline.',
-        fields: [{ name: 'deleteFiles', label: `Also delete website files in /var/www/${s.name}`, type: 'checkbox' }],
+        intro: `The website goes offline right away.${apiCount ? ` <b>Its API folder goes offline too: ${apiCount} API(s) from ${apiServers.map((x) => esc(x.name)).join(', ')}.</b> The APIs and their data are kept.` : ''} It stays in <b>Recently deleted</b> for 30 days, where you can restore it with its settings${apiCount ? ' and API folder' : ''}.`,
+        fields: [
+          { name: 'deleteFiles', label: `Also delete the website files (/var/www/${s.name}); they are kept in Recently deleted too`, type: 'checkbox' },
+          { name: 'confirm', label: `Type the website name to confirm: ${s.name}`, placeholder: s.name, required: true },
+        ],
         submitLabel: 'Delete website',
+        submit: async (x) => {
+          if (String(x.confirm || '').trim().toLowerCase() !== s.name.toLowerCase()) throw new Error(`Type ${s.name} to confirm`);
+          return api(`${base}/sites/${encodeURIComponent(s.name)}`, { method: 'DELETE', body: { deleteFiles: Boolean(x.deleteFiles) } });
+        },
       });
       if (!v) return;
-      if (v.deleteFiles && !(await confirmDialog(`Permanently delete all files in /var/www/${s.name}?`, { danger: true, confirmLabel: 'Delete files' }))) return;
-      await run(null, () => api(`${base}/sites/${encodeURIComponent(s.name)}`, { method: 'DELETE', body: v }), 'Website deleted');
+      toast(`${s.name} deleted. Restore it from Recently deleted (30 days).`, 'ok', 8000);
       load();
+      loadTrash();
+    },
+    restore: async ({ i }, btn) => {
+      const t = trash[i];
+      const exists = sites.some((x) => x.name === t.name);
+      if (exists && !(await confirmDialog(`A website called ${t.name} exists again. Restore the deleted one and replace it? The current one goes to Recently deleted, so you can switch back.`, { confirmLabel: 'Restore and replace' }))) return;
+      const r = await run(btn, () => api(`${base}/sites/trash/${encodeURIComponent(t.id)}/restore`, { method: 'POST', body: { replace: exists } }));
+      if (!r) return;
+      toast(`${t.name} is back${r.apis?.routes ? ` with its API folder (${r.apis.routes} API route(s))` : ''}${r.apis?.error ? `. The API routes need attention: ${r.apis.error}` : ''}.`, r.apis?.error ? 'error' : 'ok', 9000);
+      load();
+      loadTrash();
+    },
+    forget: async ({ i }) => {
+      const t = trash[i];
+      if (!(await confirmDialog(`Delete ${t.name} for good? Its settings${t.files ? ' and files' : ''} cannot be restored after this.`, { danger: true, confirmLabel: 'Delete for good' }))) return;
+      if (await run(null, () => api(`${base}/sites/trash/${encodeURIComponent(t.id)}`, { method: 'DELETE' }), 'Deleted for good')) loadTrash();
     },
   });
 
   load();
+  loadTrash();
 }
