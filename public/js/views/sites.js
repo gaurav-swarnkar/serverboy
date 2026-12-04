@@ -54,7 +54,7 @@ export async function render(el, { server }) {
             <td><b>${esc(s.name)}</b>${s.serverboy ? ' <span class="badge accent" title="This address serves Serverboy. It is protected: it cannot be deleted, disabled, put in test mode or edited here.">🛡 Serverboy itself</span>' : ''}<div class="small muted">${s.serverNames.map(esc).join(', ')}</div></td>
             <td class="mono small">${s.proxy ? `→ ${esc(s.proxy)}` : esc(s.root || '')}</td>
             <td>${!s.enabled ? '<span class="badge">disabled</span>' : s.testMode ? '<span class="badge warn" title="Only people with the preview link can see it">test mode</span>' : '<span class="badge ok">live</span>'}</td>
-            <td>${s.ssl ? '<span class="badge ok">https</span>' : s.access === 'view' ? '<span class="badge">no SSL</span>' : `<button class="btn-sm" data-action="ssl" data-i="${i}">Enable SSL</button>`}</td>
+            <td>${s.ssl ? '<span class="badge ok">https</span>' : s.access === 'view' ? '<span class="badge">no SSL</span>' : `<span class="badge" title="Works over http. HTTPS is optional.">http</span> <button class="btn-sm" data-action="ssl" data-i="${i}" title="Optional: a free certificate from Let's Encrypt">Add HTTPS</button>`}</td>
             <td class="actions">
               ${s.serverNames[0] && s.serverNames[0] !== '_' ? (s.testMode ? `<a class="btn btn-sm" href="${esc(previewUrl(s))}" target="_blank" rel="noopener" title="Opens the site with the preview link">Preview</a><button class="btn-sm" data-action="copyPreview" data-i="${i}" title="Copy the preview link to share">⧉ Link</button>` : `<a class="btn btn-sm" href="${s.ssl ? 'https' : 'http'}://${esc(s.serverNames[0])}" target="_blank" rel="noopener">Visit</a>`) : ''}
               ${s.testMode && can('owner') && s.enabled ? `<button class="btn-sm btn-primary" data-action="goLive" data-i="${i}">Make live</button>` : ''}
@@ -95,10 +95,22 @@ export async function render(el, { server }) {
           { name: 'port', label: 'App port (reverse proxy only)', type: 'number', placeholder: '3000' },
           { name: 'root', label: 'Document root (optional)', placeholder: '/var/www/<domain>/public_html' },
           { name: 'aliases', label: 'Extra domains (optional)', placeholder: 'app.example.com other.com' },
+          { name: 'https', label: 'Also get a free HTTPS certificate now (optional: the website works without it, and you can add it later)', type: 'checkbox', value: false },
+          { name: 'email', label: 'Email for certificate renewal notices (only with HTTPS)', type: 'email', placeholder: 'you@example.com' },
         ],
         submitLabel: 'Create website',
-        submit: (v) => api(`${base}/sites`, { method: 'POST', body: v }),
+        submit: (v) => {
+          if (v.https && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(v.email || '').trim())) throw new Error('Enter an email for the HTTPS certificate, or untick HTTPS.');
+          const { https, email, ...body } = v;
+          return api(`${base}/sites`, { method: 'POST', body }).then((site) => ({ ...site, https, email }));
+        },
       });
+      if (created?.https) {
+        // Optional, after the website exists: if the certificate fails, the website still works over http.
+        api(`${base}/sites/${encodeURIComponent(created.domain)}/ssl`, { method: 'POST', body: { email: created.email.trim() } })
+          .then((job) => showJob(server.id, job, { onDone: load }))
+          .catch((err) => toast(`${created.domain} works over http; the HTTPS certificate was not started: ${err.message}`, 'error'));
+      }
       if (created) {
         toast(`Website ${created.domain} created in test mode. Use Preview to see it.${created.apis?.routes ? ` Its API folder is back: ${created.apis.routes} API route(s) from ${created.apis.servers.join(', ')}.` : ''}`, 'ok', created.apis?.routes ? 9000 : undefined);
         load();
@@ -111,8 +123,8 @@ export async function render(el, { server }) {
     ssl: async ({ i }) => {
       const s = sites[i];
       const v = await formDialog({
-        title: `Free SSL for ${s.name}`,
-        intro: `The domain's DNS must already point to <span class="mono">${esc(server.host)}</span>. Certificates renew automatically.`,
+        title: `Free HTTPS for ${s.name} (optional)`,
+        intro: `The website already works over http; HTTPS is optional. The domain's DNS must already point to <span class="mono">${esc(server.host)}</span>. Certificates renew automatically.`,
         fields: [{ name: 'email', label: 'Your email (for renewal notices)', type: 'email', required: true }],
         submitLabel: 'Get certificate',
         submit: (values) => api(`${base}/sites/${encodeURIComponent(s.name)}/ssl`, { method: 'POST', body: values }),
