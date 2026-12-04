@@ -19,7 +19,7 @@ Give it your server's IP, username and password (or SSH key), and you can:
 | **Firewall** | Manage UFW rules. It always allows your SSH port before turning on, so you can't lock yourself out. |
 | **Tasks** | Live logs of every install / deployment. |
 | **Team & profiles** | A directory of everyone with a profile page: photo, title, email, phone, location, time zone (with their local time), about, role and access, and recent activity. Everyone edits their own profile; the owner can edit anyone's. |
-| **Messages** | The owner writes to one person, several or everyone, normal or important. Members see a ✉ count in the top bar, read, reply, and can write to the owner. The owner sees who has read a message. Stored in the team database. |
+| **Messages** | The owner writes to one person, several or everyone, normal or important. Members see a ✉ count in the top bar, read, reply, and can write to the owner. The owner sees who has read a message. Two tabs: **People** and **Serverboy alerts**. Search, Unread / Starred filters, and multi-select (Shift-click for a range) to mark read or unread, star or delete many at once; team members' delete hides a conversation only for them. Stored in the team database. |
 | **Administration** | Users, roles & permissions for your team, and an activity log of who did what (stored in MongoDB). Owner only. |
 
 Only the database engines installed on the server are shown (e.g. just MongoDB).

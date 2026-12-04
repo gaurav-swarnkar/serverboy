@@ -526,10 +526,27 @@ tr.st-unused { background: var(--warn-soft); }
 /* ---------- messages ---------- */
 .msg-layout { grid-template-columns: minmax(260px, 360px) 1fr; align-items: start; }
 .msg-layout > * { min-width: 0; }
-.msg-list { max-height: 75vh; overflow: auto; }
-.msg-item { display: flex; gap: 10px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--border); color: var(--text); text-decoration: none; border-left: 3px solid transparent; }
+.msg-pane { display: flex; flex-direction: column; max-height: 80vh; }
+.msg-tabs { margin: 0; padding: 0 8px; flex: none; }
+.msg-tools { display: flex; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--border); flex: none; }
+.msg-tools input { flex: 1; min-width: 0; }
+.msg-tools select { width: auto; }
+.msg-bulk { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 10px 6px 14px; border-bottom: 1px solid var(--border); background: var(--panel-2); flex: none; min-height: 38px; }
+.msg-bulk .check { margin: 0; white-space: nowrap; }
+.msg-list { overflow: auto; flex: 1; }
+.msg-item { display: flex; gap: 10px; align-items: center; padding: 10px 10px 10px 14px; border-bottom: 1px solid var(--border); border-left: 3px solid transparent; }
 .msg-item:hover { background: var(--panel-2); }
 .msg-item.active { background: var(--panel-2); border-left-color: var(--accent); }
+.msg-item.picked { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.msg-pick { flex: none; margin: 0; }
+.msg-link { display: flex; gap: 10px; align-items: center; flex: 1; min-width: 0; color: var(--text); text-decoration: none; }
+.msg-side { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex: none; }
+.msg-star { border: 0; background: none; padding: 0 2px; font-size: 16px; line-height: 1; color: var(--muted); cursor: pointer; }
+.msg-star:hover { background: none; color: var(--text); }
+.msg-star.on { color: #e5a00d; }
+.msg-sys { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; color: #fff; }
+.msg-sys.bad { background: var(--bad); }
+.msg-sys.ok { background: var(--ok); }
 .msg-item.unread .msg-subject::before { content: '● '; color: var(--accent); }
 .msg-subject, .msg-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .msg-bubble { display: flex; gap: 10px; padding: 10px 0; border-top: 1px solid var(--border); }

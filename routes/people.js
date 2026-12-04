@@ -86,6 +86,9 @@ async function messages() {
 
 const canSee = (m, user) => user.isOwner || m.fromId === idOf(user) || m.to === 'all' || (Array.isArray(m.to) && m.to.includes(idOf(user)));
 const isUnread = (m, user) => !(m.readBy || []).includes(idOf(user));
+// "Delete for me" (team members) hides a conversation only for them.
+const notHidden = (user) => ({ hiddenBy: { $ne: idOf(user) } });
+const visibleTo = (user) => (user.isOwner ? notHidden(user) : { ...notHidden(user), $or: [{ to: 'all' }, { to: idOf(user) }, { fromId: idOf(user) }] });
 
 function shape(m, user, names) {
   return {
@@ -99,6 +102,8 @@ function shape(m, user, names) {
     lastAt: m.lastAt,
     replies: m.replies || [],
     unread: isUnread(m, user),
+    starred: (m.starredBy || []).includes(idOf(user)),
+    system: m.fromId === 'serverboy',
     readCount: (m.readBy || []).filter((x) => x !== m.fromId).length,
   };
 }
@@ -112,9 +117,7 @@ async function unreadCount(user) {
   if (!team.isConfigured()) return 0;
   try {
     const col = await messages();
-    const me = idOf(user);
-    const filter = user.isOwner ? { readBy: { $ne: me } } : { readBy: { $ne: me }, $or: [{ to: 'all' }, { to: me }, { fromId: me }] };
-    return await col.countDocuments(filter);
+    return await col.countDocuments({ ...visibleTo(user), readBy: { $ne: idOf(user) } });
   } catch {
     return 0;
   }
@@ -122,9 +125,7 @@ async function unreadCount(user) {
 
 router.get('/messages', async (req, res) => {
   const col = await messages();
-  const me = idOf(req.user);
-  const filter = req.user.isOwner ? {} : { $or: [{ to: 'all' }, { to: me }, { fromId: me }] };
-  const docs = await col.find(filter).sort({ lastAt: -1 }).limit(200).toArray();
+  const docs = await col.find(visibleTo(req.user)).sort({ lastAt: -1 }).limit(1000).toArray();
   const names = await nameMap();
   res.json(docs.map((m) => shape(m, req.user, names)));
 });
@@ -191,10 +192,33 @@ router.post('/messages/:msgId/reply', async (req, res) => {
   if (!body) throw new HttpError(400, 'Write a reply');
   const me = idOf(req.user);
   const reply = { fromId: me, fromName: req.user.isOwner ? store.getOwnerProfile().name || 'Owner' : req.user.name || req.user.username, body, at: new Date() };
-  await col.updateOne({ _id: m._id }, { $push: { replies: reply }, $set: { lastAt: reply.at, readBy: [me] } });
+  await col.updateOne({ _id: m._id }, { $push: { replies: reply }, $set: { lastAt: reply.at, readBy: [me], hiddenBy: [] } });
   // Everyone else in the conversation gets a push: the sender and the people it went to.
   pushMessage(m.to === 'all' ? 'all' : [...new Set([m.fromId, ...m.to])], me, { title: `${reply.fromName} replied: ${m.subject}`, body: body.slice(0, 160), url: `/#/messages/${m._id}` });
   res.json({ ok: true });
+});
+
+// Several conversations at once: read, unread, star, unstar, delete. The owner deletes for
+// everyone; a team member's delete hides them only for that member.
+const BULK = ['read', 'unread', 'star', 'unstar', 'delete'];
+router.post('/messages/bulk', async (req, res) => {
+  const action = String(req.body?.action || '');
+  if (!BULK.includes(action)) throw new HttpError(400, `action must be one of ${BULK.join(', ')}`);
+  const ids = [...new Set((Array.isArray(req.body?.ids) ? req.body.ids : []).map(String))].slice(0, 1000);
+  if (!ids.length) throw new HttpError(400, 'Choose at least one message');
+  const col = await messages();
+  const me = idOf(req.user);
+  const filter = { ...visibleTo(req.user), _id: { $in: ids.map((id) => team.objectId(id, 'Message')) } };
+  let r;
+  if (action === 'read') r = await col.updateMany(filter, { $addToSet: { readBy: me } });
+  else if (action === 'unread') r = await col.updateMany(filter, { $pull: { readBy: me } });
+  else if (action === 'star') r = await col.updateMany(filter, { $addToSet: { starredBy: me } });
+  else if (action === 'unstar') r = await col.updateMany(filter, { $pull: { starredBy: me } });
+  else if (req.user.isOwner) r = await col.deleteMany(filter);
+  else r = await col.updateMany(filter, { $addToSet: { hiddenBy: me } });
+  const count = r.deletedCount ?? r.matchedCount ?? 0;
+  if (action === 'delete') team.audit({ user: req.user.username, ip: req.ip, action: `Deleted ${count} message(s)${req.user.isOwner ? '' : ' (for themselves)'}` });
+  res.json({ ok: true, count });
 });
 
 // Owner: delete all of Serverboy's own alert messages at once (optionally only the read ones).
@@ -206,9 +230,9 @@ router.delete('/messages/from-serverboy', async (req, res) => {
 });
 
 router.delete('/messages/:msgId', async (req, res) => {
-  if (!req.user.isOwner) throw new HttpError(403, 'Only the owner can delete messages.');
   const { col, m } = await findMessage(req);
-  await col.deleteOne({ _id: m._id });
+  if (req.user.isOwner) await col.deleteOne({ _id: m._id });
+  else await col.updateOne({ _id: m._id }, { $addToSet: { hiddenBy: idOf(req.user) } });
   res.json({ ok: true });
 });
 
