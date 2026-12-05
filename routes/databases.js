@@ -21,6 +21,8 @@ const DB_RULES = [
   ['DELETE', /^\/mysql\/databases\/([^/]+)$/, () => ['mysql', null, 'all']],
   ['GET', /^\/mysql\/databases\/([^/]+)\/(tables|export)(\/.*)?$/, (m) => ['mysql', m[1], 'view']],
   ['POST', /^\/mysql\/databases\/([^/]+)\/import$/, (m) => ['mysql', m[1], 'edit']],
+  // A new login for a database they may change: also for team members limited to some databases.
+  ['POST', /^\/mysql\/users$/, (m, b) => (b.database ? ['mysql', b.database, 'edit'] : ['mysql', null, 'all'])],
   ['*', /^\/mysql\/(users|query)$/, () => ['mysql', null, 'all']],
   ['DELETE', /^\/mongo\/databases\/([^/]+)$/, () => ['mongo', null, 'all']],
   ['POST', /^\/mongo\/databases\/([^/]+)\/import(\/prepare)?$/, (m) => ['mongo', m[1], 'edit']],
@@ -178,6 +180,11 @@ router.post('/mysql/users', async (req, res) => {
   const host = hostValue(req.body?.host);
   const password = String(req.body?.password || '');
   if (password.length < 8) throw new HttpError(400, 'Password must be at least 8 characters');
+  // Team members limited to some databases only make new logins (never change an existing one).
+  if (!scope.isAll(req.user, 'databases')) {
+    const found = parseBatch(await mysql(req.params.id, `SELECT COUNT(*) FROM mysql.user WHERE User = ${sqlString(user)};`)).rows[0]?.[0];
+    if (Number(found)) throw new HttpError(409, `A database login called ${user} exists already. Choose another name.`);
+  }
   let sql = `CREATE USER IF NOT EXISTS ${sqlString(user)}@${sqlString(host)} IDENTIFIED BY ${sqlString(password)};
 ALTER USER ${sqlString(user)}@${sqlString(host)} IDENTIFIED BY ${sqlString(password)};`;
   if (req.body?.database) {

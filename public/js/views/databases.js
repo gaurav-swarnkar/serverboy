@@ -118,7 +118,7 @@ function renderMysql(el, server) {
             <td class="actions">
               <button class="btn-sm" data-action="tables" data-name="${esc(d.name)}">Tables</button>
               <a class="btn btn-sm" href="/api${base}/databases/${encodeURIComponent(d.name)}/export" download>Export</a>
-              ${d.access === 'edit' && !d.protected ? `<button class="btn-sm" data-action="import" data-name="${esc(d.name)}">Import</button>` : ''}
+              ${d.access === 'edit' && !d.protected ? `<button class="btn-sm" data-action="import" data-name="${esc(d.name)}">Import</button><button class="btn-sm" data-action="login" data-name="${esc(d.name)}" title="A user + password for an app's connection string">New login</button>` : ''}
               ${hasAll('databases') && !d.protected ? `<button class="btn-sm btn-danger" data-action="drop" data-name="${esc(d.name)}">Drop</button>` : ''}
             </td></tr>`,
           )
@@ -233,6 +233,24 @@ function renderMysql(el, server) {
           },
         ],
       });
+    },
+    login: async ({ name }) => {
+      const r = await formDialog({
+        title: `New login for ${name}`,
+        intro: 'A user that can use only this database, for an app on this server (DATABASE_URL in its .env).',
+        fields: [
+          { name: 'user', label: 'User name', placeholder: `${name}_app`.slice(0, 32), required: true },
+          { name: 'password', label: 'Password', value: randomPassword() },
+        ],
+        submit: (v) => api(`${base}/users`, { method: 'POST', body: { ...v, host: 'localhost', database: name } }).then(() => v),
+      });
+      if (r?.user) {
+        modal({
+          title: 'Login created',
+          body: `<p>Put this in your app's <span class="mono">.env</span>. Save the password now: it is not shown again.</p><pre class="log">DATABASE_URL=mysql://${esc(encodeURIComponent(r.user))}:${esc(encodeURIComponent(r.password))}@127.0.0.1:3306/${esc(encodeURIComponent(name))}</pre>`,
+          actions: [{ label: 'Done', className: 'btn-primary' }],
+        });
+      }
     },
     users: async () => {
       const m = modal({ title: 'Database users', wide: true, body: loadingHtml(), actions: [{ label: 'Close' }] });
@@ -645,7 +663,7 @@ function renderMongo(el, server) {
           if (r?.connectionString) {
             modal({
               title: 'User created',
-              body: `<p>Put this in your app's environment variables:</p><pre class="log">MONGODB_URI=${esc(r.connectionString)}</pre>`,
+              body: `<p>Put this in your app's <span class="mono">.env</span>. Save it now: the password is not shown again.</p><pre class="log">MONGODB_URI=${esc(r.connectionString)}</pre>`,
               actions: [{ label: 'Done', className: 'btn-primary' }],
             });
             draw();

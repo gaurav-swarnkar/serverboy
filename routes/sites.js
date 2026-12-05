@@ -2,6 +2,7 @@
 const path = require('path').posix;
 const express = require('express');
 const trashBin = require('../lib/site-trash');
+const backend = require('../lib/site-backend');
 const ssh = require('../lib/ssh');
 const nginx = require('../lib/nginx');
 const jobs = require('../lib/jobs');
@@ -54,6 +55,17 @@ router.get('/sites/trash', async (req, res) => {
 router.post('/sites/trash/:tid/restore', async (req, res) => {
   scope.requireSite(req, null, 'all');
   const r = await trashBin.restore(req.params.id, req.params.tid, { replace: req.body?.replace === true, by: req.user.username });
+  // It had a backend: start it again (packages are already there).
+  if (r.backend) {
+    try {
+      const b = r.backend;
+      const site = (await nginx.listSites(req.params.id)).sites.find((x) => x.name === r.name);
+      const { steps } = await backend.plan(req.params.id, r.name, { startCmd: b.startCmd, port: b.port, path: b.path, folder: site?.root && b.dir.startsWith(site.root) ? path.relative(site.root, b.dir) : '', install: false }, req.user.username);
+      r.backendJob = jobs.create(req.params.id, `Backend for ${r.name}`, steps);
+    } catch (err) {
+      r.backendError = err.message;
+    }
+  }
   team.audit({ user: req.user.username, ip: req.ip, action: `Restored the deleted website ${r.name}${r.apis?.routes ? ` with ${r.apis.routes} API route(s)` : ''}` });
   res.json(r);
 });
@@ -121,6 +133,43 @@ router.delete('/sites/:name', async (req, res) => {
   const meta = await trashBin.trash(req.params.id, name, { withFiles: Boolean(req.body?.deleteFiles), by: req.user.username });
   team.audit({ user: req.user.username, ip: req.ip, action: `Deleted website ${name}${meta.files ? ' and its files' : ''} (kept in Recently deleted for ${trashBin.KEEP_DAYS} days)` });
   res.json({ ok: true, trash: meta.id, keepDays: trashBin.KEEP_DAYS });
+});
+
+// ---------- Website backend (a Node.js app in the website's own folder, isolated) ----------
+// Anyone who may change the website: no "Node apps" permission needed, because the backend runs
+// as its own user without sudo and sees only this website's folder.
+
+router.get('/sites/:name/backend', async (req, res) => {
+  scope.requireSite(req, req.params.name, 'view');
+  res.json(await backend.status(req.params.id, req.params.name));
+});
+
+router.post('/sites/:name/backend', async (req, res) => {
+  scope.requireSite(req, req.params.name, 'edit');
+  const b = req.body || {};
+  const { cfg, steps } = await backend.plan(req.params.id, req.params.name, { startCmd: b.startCmd, port: b.port, folder: b.folder, path: b.path, install: b.install }, req.user.username);
+  team.audit({ user: req.user.username, ip: req.ip, action: `Started the backend of ${cfg.site} (${cfg.startCmd}, port ${cfg.port}, ${cfg.path})` });
+  res.json(jobs.create(req.params.id, `Backend for ${cfg.site}`, steps));
+});
+
+router.get('/sites/:name/backend/logs', async (req, res) => {
+  scope.requireSite(req, req.params.name, 'view');
+  res.json({ logs: await backend.logs(req.params.id, req.params.name, req.query.lines) });
+});
+
+router.post('/sites/:name/backend/:action', async (req, res) => {
+  scope.requireSite(req, req.params.name, 'edit');
+  const r = await backend.action(req.params.id, req.params.name, req.params.action);
+  team.audit({ user: req.user.username, ip: req.ip, action: `${{ start: 'Started', stop: 'Stopped', restart: 'Restarted' }[req.params.action]} the backend of ${r.site}` });
+  res.json(r);
+});
+
+router.delete('/sites/:name/backend', async (req, res) => {
+  scope.requireSite(req, req.params.name, 'edit');
+  const cfg = await backend.remove(req.params.id, req.params.name);
+  if (!cfg) throw new HttpError(404, 'This website has no backend');
+  team.audit({ user: req.user.username, ip: req.ip, action: `Removed the backend of ${cfg.site} (the website serves its files again)` });
+  res.json({ ok: true });
 });
 
 router.post('/sites/:name/ssl', async (req, res) => {

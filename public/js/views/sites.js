@@ -60,6 +60,7 @@ export async function render(el, { server }) {
               ${s.testMode && can('owner') && s.enabled ? `<button class="btn-sm btn-primary" data-action="goLive" data-i="${i}">Make live</button>` : ''}
               ${!s.serverboy && !s.testMode && s.access !== 'view' && s.enabled && s.serverNames[0] !== '_' ? `<button class="btn-sm" data-action="testMode" data-i="${i}" title="Hide it behind the preview link again">Test mode</button>` : ''}
               ${s.root ? `<button class="btn-sm" data-action="files" data-root="${esc(s.root)}">Files</button>` : ''}
+              ${s.root && !s.serverboy && s.root.startsWith(`/var/www/${s.name}`) ? `<button class="btn-sm" data-action="backend" data-i="${i}" title="Run the Node.js backend in this website's folder">${s.proxy ? '⚙ Backend' : 'Backend'}</button>` : ''}
               <button class="btn-sm" data-action="config" data-i="${i}">Config</button>
               ${s.serverboy ? '' : s.access === 'view' ? '<span class="badge">view only</span>' : `<button class="btn-sm" data-action="toggle" data-i="${i}">${s.enabled ? 'Disable' : 'Enable'}</button>`}
               ${hasAll('sites') && !s.serverboy ? `<button class="btn-sm btn-danger" data-action="remove" data-i="${i}">Delete</button>` : ''}
@@ -71,6 +72,77 @@ export async function render(el, { server }) {
     } catch (err) {
       list.innerHTML = errorHtml(err);
     }
+  }
+
+  // The website's Node.js backend: runs isolated (its own user, sees only this website's folder).
+  function backendDialog(s) {
+    const url = `${base}/sites/${encodeURIComponent(s.name)}/backend`;
+    const editable = s.access !== 'view';
+    const m = modal({ title: `Backend of ${s.name}`, wide: true, body: loadingHtml(), actions: [{ label: 'Close' }] });
+    const setupForm = (b) => {
+      const sug = b.suggested || {};
+      return `<form id="be-form">
+        <label class="field"><span>Start command</span><input name="startCmd" value="${esc(b.startCmd || sug.startCmd || '')}" placeholder="npm start"><small>${b.configured ? '' : sug.packageJson ? 'Found a package.json: its packages are installed first (npm).' : 'No package.json in the website folder.'}</small></label>
+        <div class="grid" style="grid-template-columns:1fr 1fr;gap:12px">
+          <label class="field"><span>Send to the backend</span><select name="where"><option value="/" ${!b.path || b.path === '/' ? 'selected' : ''}>The whole website</option><option value="path" ${b.path && b.path !== '/' ? 'selected' : ''}>Only one path (the rest stays as files)</option></select></label>
+          <label class="field"><span>Path</span><input name="path" value="${esc(b.path && b.path !== '/' ? b.path : '/api')}" placeholder="/api"></label>
+          <label class="field"><span>Folder inside the website (optional)</span><input name="folder" placeholder="backend" value="${esc(b.dir && b.folder && b.dir !== b.folder ? b.dir.slice(b.folder.length + 1) : '')}"><small>Leave empty when server.js is at the top</small></label>
+          <label class="field"><span>Port (optional)</span><input name="port" type="number" value="" placeholder="${esc(b.port || 'automatic')}"><small>Only if the code cannot use <span class="mono">process.env.PORT</span></small></label>
+        </div>
+        <div class="row"><button class="btn-primary">${b.configured ? 'Reinstall and restart' : 'Install and start'}</button></div>
+      </form>`;
+    };
+    const draw = async () => {
+      const b = await api(url);
+      if (!b.possible) {
+        m.body.innerHTML = `<div class="notice">A backend runs from the website's own folder (/var/www/${esc(s.name)}). This website's folder is ${esc(b.folder || 'not set')}.</div>`;
+        return;
+      }
+      const state = b.configured ? (b.running ? (b.listening ? '<span class="badge ok">running</span>' : '<span class="badge warn">starting / not listening</span>') : `<span class="badge bad">${esc(b.state || 'stopped')}</span>`) : '<span class="badge">not set up</span>';
+      m.body.innerHTML = `
+        <div class="notice small">Runs the Node.js app in this website's folder as its own user: no sudo, and it sees only <span class="mono">/var/www/${esc(s.name)}</span>. It gets its port in <span class="mono">PORT</span>. Database logins for its <span class="mono">.env</span>: Databases → New login (MySQL) or Users (MongoDB).</div>
+        <div class="row" style="margin:10px 0">${state}
+          ${b.configured ? `<span class="small muted grow">${esc(b.startCmd)} · port ${b.port} · ${b.path === '/' ? 'whole website' : esc(b.path)} · <a href="${esc(b.address)}" target="_blank" rel="noopener">${esc(b.address)}</a></span>` : '<span class="grow"></span>'}
+          ${b.configured && editable ? `${b.running ? '<button class="btn-sm" data-be="restart">Restart</button><button class="btn-sm" data-be="stop">Stop</button>' : '<button class="btn-sm btn-primary" data-be="start">Start</button>'}` : ''}
+          ${b.configured ? '<button class="btn-sm" data-be="logs">Logs</button>' : ''}
+          ${b.configured && editable ? '<button class="btn-sm btn-danger" data-be="remove">Remove</button>' : ''}
+        </div>
+        <pre class="log hidden" id="be-logs" style="max-height:40vh"></pre>
+        ${editable ? `<details ${b.configured ? '' : 'open'} style="margin-top:10px"><summary><b>${b.configured ? 'Change and reinstall' : 'Set up'}</b></summary>${setupForm(b)}</details>` : ''}`;
+      const f = m.body.querySelector('#be-form');
+      f?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const body = { startCmd: f.startCmd.value.trim(), path: f.where.value === '/' ? '/' : f.path.value.trim(), folder: f.folder.value.trim(), port: f.port.value ? Number(f.port.value) : undefined };
+        const job = await run(f.querySelector('button'), () => api(url, { method: 'POST', body }));
+        if (job?.id) {
+          m.close?.();
+          showJob(server.id, job, { onDone: load });
+        }
+      });
+    };
+    m.body.addEventListener('click', async (e) => {
+      const a = e.target.closest('[data-be]')?.dataset.be;
+      if (!a) return;
+      if (a === 'logs') {
+        const pre = m.body.querySelector('#be-logs');
+        pre.classList.remove('hidden');
+        pre.textContent = 'Loading…';
+        try {
+          pre.textContent = (await api(`${url}/logs?lines=300`)).logs;
+          pre.scrollTop = pre.scrollHeight;
+        } catch (err) {
+          pre.textContent = err.message;
+        }
+        return;
+      }
+      if (a === 'remove') {
+        if (!(await confirmDialog(`Stop and remove the backend of ${s.name}? The website serves its files again. The files (and node_modules) are kept.`, { danger: true, confirmLabel: 'Remove' }))) return;
+        if (await run(e.target, () => api(url, { method: 'DELETE' }), 'Backend removed')) load();
+        return draw();
+      }
+      if (await run(e.target, () => api(`${url}/${a}`, { method: 'POST' }), { start: 'Started', stop: 'Stopped', restart: 'Restarted' }[a])) draw();
+    });
+    draw().catch((err) => (m.body.innerHTML = errorHtml(err)));
   }
 
   onAction(el, {
@@ -116,6 +188,7 @@ export async function render(el, { server }) {
         load();
       }
     },
+    backend: ({ i }) => backendDialog(sites[i]),
     files: ({ root }) => {
       sessionStorage.setItem(`sb-files-${server.id}`, root);
       location.hash = `#/s/${server.id}/files`;
