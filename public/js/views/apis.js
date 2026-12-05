@@ -15,8 +15,9 @@ const SYSTEM_DBS = new Set(['admin', 'local', 'config', 'serverboy']);
 
 // Starting points for a new API, in the words people use.
 const TEMPLATES = {
+  open: { label: 'Open to everyone', desc: 'Anyone can see, add, change and delete. Turn on keys later, per action, when you need them.', ops: { list: 'public', get: 'public', count: 'public', create: 'public', update: 'public', delete: 'public' }, recommended: true },
   website: { label: 'Show it on a website', desc: 'Anyone can see the list and single items. Nobody can change anything.', ops: { list: 'public', get: 'public', count: 'public', create: 'off', update: 'off', delete: 'off' } },
-  managed: { label: 'Website + my admin app', desc: 'Anyone can see. Apps with a key can add, change and delete.', ops: { list: 'public', get: 'public', count: 'public', create: 'key', update: 'key', delete: 'key' }, recommended: true },
+  managed: { label: 'Website + my admin app', desc: 'Anyone can see. Apps with a key can add, change and delete.', ops: { list: 'public', get: 'public', count: 'public', create: 'key', update: 'key', delete: 'key' } },
   private: { label: 'Private, for my own app', desc: 'Everything needs a key. Nothing is public.', ops: { list: 'key', get: 'key', count: 'key', create: 'key', update: 'key', delete: 'key' } },
   form: { label: 'A form (contact, sign-up, orders)', desc: 'Anyone can add items. Nobody can see them through the API.', ops: { list: 'off', get: 'off', count: 'off', create: 'public', update: 'off', delete: 'off' } },
   custom: { label: "I'll choose myself", desc: 'Everything starts switched off.', ops: { list: 'off', get: 'off', count: 'off', create: 'off', update: 'off', delete: 'off' } },
@@ -427,7 +428,7 @@ async function renderNew(el, ctx, pre) {
     body.innerHTML = `<div class="card"><p>There is no MongoDB database you can change yet. Create one in <a href="#/s/${ctx.server.id}/databases">Databases</a> first.</p></div>`;
     return;
   }
-  const state = { db: pre.db && dbs.some((d) => d.name === pre.db) ? pre.db : dbs[0].name, collection: pre.collection || '', template: 'managed' };
+  const state = { db: pre.db && dbs.some((d) => d.name === pre.db) ? pre.db : dbs[0].name, collection: pre.collection || '', template: 'open' };
 
   body.innerHTML = `
     <form id="new-api" class="new-api">
@@ -445,7 +446,7 @@ async function renderNew(el, ctx, pre) {
         <div class="tpl-grid">${Object.entries(TEMPLATES)
           .map(
             ([id, t]) => `<label class="tpl ${id === state.template ? 'on' : ''}"><input type="radio" name="template" value="${id}" ${id === state.template ? 'checked' : ''}>
-              <b>${esc(t.label)}${t.recommended ? ' <span class="badge ok">popular</span>' : ''}</b><span class="small muted">${esc(t.desc)}</span></label>`,
+              <b>${esc(t.label)}${t.recommended ? ' <span class="badge ok">default</span>' : ''}</b><span class="small muted">${esc(t.desc)}</span></label>`,
           )
           .join('')}</div>
         <p class="small muted" style="margin-bottom:0">You can change every detail afterwards: who may do what, which items and which fields.</p>
@@ -1047,7 +1048,7 @@ async function renderApi(el, ctx, svcName, slug, tab) {
           (o) => `<tr><td><b>${o.verb}</b><div class="small muted mono">${o.method} ${esc(pathOf(info, slug))}${o.suffix}</div></td>
             <td><div class="seg">${Object.entries(WHO).map(([m, l]) => `<label class="${a.ops[o.op] === m ? 'on' : ''}"><input type="radio" name="op-${o.op}" value="${m}" ${a.ops[o.op] === m ? 'checked' : ''}>${m === 'public' ? '🌐 ' : m === 'key' ? '🔑 ' : ''}${l}</label>`).join('')}</div></td></tr>`,
         ).join('')}</tbody></table></div>
-        <p class="small muted" style="margin-bottom:0">"Apps with a key": make keys in the 🔑 Keys tab. Never put a key that can change data into web page code.</p>
+        <p class="small muted" style="margin-bottom:0">New APIs start open to everyone, so you can build first. When you are ready, switch an action to "Apps with a key" (or pick "Website + my admin app" to lock only adding, changing and deleting) and make keys in the 🔑 Keys tab. Never put a key that can change data into web page code.</p>
       </div>
 
       <div class="card">
