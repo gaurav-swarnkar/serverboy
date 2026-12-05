@@ -79,3 +79,11 @@ test('tool results carry structuredContent, and a file\'s text as its own block'
   const big = _toolResult({ path: 'x', content: 'y'.repeat(100000) });
   assert.ok(big.structuredContent.content.length < 21000 && /cut: 100000/.test(big.structuredContent.content));
 });
+
+test('database work: anyone with the Databases permission gets database_operation, also on a website address', () => {
+  const { _space: sp } = require('../../lib/mcp');
+  assert.ok(sp.spaceTools(developer, { access: 'manage' }, { site: 'x' }).some((t) => t.name === 'database_operation'));
+  assert.ok(names(developer, 'manage').includes('database_operation'));
+  assert.ok(!names({ isOwner: false, permissions: ['sites', 'files'] }, 'manage').includes('database_operation'));
+  assert.ok(!names(developer, 'read').includes('database_operation'), 'look-only connections cannot change data');
+});

@@ -14,6 +14,10 @@ const protect = require('../lib/db-protect');
 const router = express.Router({ mergeParams: true });
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 1024 * 1024 * 1024 } });
 
+// MongoDB operations on one database for anyone who may use it (POST /mongo/operation).
+const MONGO_READ_OPS = ['find', 'findOne', 'count', 'distinct', 'aggregate', 'listIndexes'];
+const MONGO_WRITE_OPS = ['insertOne', 'insertMany', 'updateOne', 'updateMany', 'replaceOne', 'deleteOne', 'deleteMany', 'createIndex', 'dropIndex', 'createCollection', 'dropCollection', 'renameCollection'];
+
 // Which database each route touches, and the access level it needs (see lib/scope.js).
 // 'all' = only for users who may use every database.
 const DB_RULES = [
@@ -31,6 +35,8 @@ const DB_RULES = [
   ['*', /^\/mongo\/databases\/([^/]+)\/collections(\/[^/]+)?$/, (m) => ['mongo', m[1], 'edit']],
   ['POST', /^\/mongo\/find$/, (m, b) => ['mongo', b.db, 'view']],
   ['POST', /^\/mongo\/(insert|update|delete)$/, (m, b) => ['mongo', b.db, 'edit']],
+  // Any operation on one database: reading needs view, everything else edit (see MONGO_OPS).
+  ['POST', /^\/mongo\/operation$/, (m, b) => ['mongo', b.db, MONGO_READ_OPS.includes(b.op) ? 'view' : 'edit']],
   ['*', /^\/mongo\/users$/, (m, b, method) => (method === 'GET' ? null : ['mongo', b.db, 'edit'])],
 ];
 
@@ -41,7 +47,7 @@ router.use((req, res, next) => {
   const team = protect.teamDbName();
   if (!team) return next();
   const m = req.path.match(/^\/mongo\/databases\/([^/]+)/);
-  const name = m ? decodeURIComponent(m[1]) : /^\/mongo\/(find|insert|update|delete)$/.test(req.path) ? String(req.body?.db || '') : null;
+  const name = m ? decodeURIComponent(m[1]) : /^\/mongo\/(find|insert|update|delete|operation)$/.test(req.path) ? String(req.body?.db || '') : null;
   if (name === team) throw new HttpError(403, "This is Serverboy's own database. Only the owner can open it.");
   next();
 });
@@ -472,6 +478,100 @@ router.post('/mongo/delete', async (req, res) => {
   if (!filterText || filterText === '{}') throw new HttpError(400, 'A filter is required to delete documents');
   const result = await mongosh(req.params.id, `out(${coll}.${req.body?.many ? 'deleteMany' : 'deleteOne'}(${ejson(filterText)}));`);
   res.json(result);
+});
+
+// One operation on a MongoDB collection: what an app needs (and what a team member with edit access
+// to the database may do). Everything stays inside that database: no JavaScript ($where,
+// $function), and $out / $merge only into the same database.
+router.post('/mongo/operation', async (req, res) => {
+  const b = req.body || {};
+  const op = String(b.op || '');
+  if (![...MONGO_READ_OPS, ...MONGO_WRITE_OPS].includes(op)) throw new HttpError(400, `op must be one of ${[...MONGO_READ_OPS, ...MONGO_WRITE_OPS].join(', ')}`);
+  const dbName = mongoName(b.db, 'database name');
+  const col = mongoName(b.collection, 'collection name');
+  const write = MONGO_WRITE_OPS.includes(op);
+  if (write) protect.assertWritable('mongo', dbName, col);
+  const J = (v, fallback) => {
+    const text = v === undefined || v === null || v === '' ? fallback : typeof v === 'string' ? v : JSON.stringify(v);
+    noJsOperators(req, text);
+    return ejson(text, fallback);
+  };
+  const c = `db.getSiblingDB(${JSON.stringify(dbName)}).getCollection(${JSON.stringify(col)})`;
+  const limit = Math.min(Math.max(Number(b.limit) || 50, 1), 1000);
+  const skip = Math.max(Number(b.skip) || 0, 0);
+  const opts = J(b.options, '{}');
+  const emptyFilter = (f) => !f || (typeof f === 'string' ? !f.trim() || f.trim() === '{}' : typeof f === 'object' && !Object.keys(f).length);
+  let js;
+  switch (op) {
+    case 'find':
+      js = `const f = ${J(b.filter, '{}')}; out({ total: ${c}.countDocuments(f), docs: ${c}.find(f, ${J(b.projection, '{}')}).sort(${J(b.sort, '{}')}).skip(${skip}).limit(${limit}).toArray() });`;
+      break;
+    case 'findOne':
+      js = `out(${c}.findOne(${J(b.filter, '{}')}, ${J(b.projection, '{}')}));`;
+      break;
+    case 'count':
+      js = `out({ count: ${c}.countDocuments(${J(b.filter, '{}')}) });`;
+      break;
+    case 'distinct':
+      if (!b.field) throw new HttpError(400, 'Give the field');
+      js = `out(${c}.distinct(${JSON.stringify(String(b.field))}, ${J(b.filter, '{}')}));`;
+      break;
+    case 'aggregate': {
+      const pipeline = typeof b.pipeline === 'string' ? b.pipeline : JSON.stringify(b.pipeline || []);
+      // $out / $merge write: they need edit access and must stay in this database.
+      if (/"\$(out|merge)"/.test(pipeline)) {
+        scope.requireDb(req, 'mongo', dbName, 'edit');
+        if (/"\$(out|merge)"\s*:\s*\{[^}]*"db"\s*:/.test(pipeline)) throw new HttpError(400, '$out / $merge can only write into the same database');
+      }
+      js = `out(${c}.aggregate(${J(pipeline, '[]')}).toArray().slice(0, ${limit}));`;
+      break;
+    }
+    case 'listIndexes':
+      js = `out(${c}.getIndexes());`;
+      break;
+    case 'insertOne':
+      js = `out(${c}.insertOne(${J(b.document, '{}')}));`;
+      break;
+    case 'insertMany':
+      js = `out(${c}.insertMany(${J(b.documents, '[]')}, { ordered: false }));`;
+      break;
+    case 'updateOne':
+    case 'updateMany':
+      if (b.update === undefined) throw new HttpError(400, 'Give the update, like {"$set": {"name": "x"}}');
+      if (op === 'updateMany' && emptyFilter(b.filter) && b.all !== true) throw new HttpError(400, 'An empty filter changes every document: send "all": true to mean it');
+      js = `out(${c}.${op}(${J(b.filter, '{}')}, ${J(b.update, '{}')}, ${opts}));`;
+      break;
+    case 'replaceOne':
+      js = `out(${c}.replaceOne(${J(b.filter, '{}')}, ${J(b.document, '{}')}, ${opts}));`;
+      break;
+    case 'deleteOne':
+    case 'deleteMany':
+      if (emptyFilter(b.filter) && !(op === 'deleteMany' && b.all === true)) throw new HttpError(400, op === 'deleteMany' ? 'An empty filter deletes every document: send "all": true to mean it' : 'Give a filter for the document to delete');
+      js = `out(${c}.${op}(${J(b.filter, '{}')}));`;
+      break;
+    case 'createIndex':
+      if (b.keys === undefined) throw new HttpError(400, 'Give the index keys, like {"email": 1}');
+      js = `out({ index: ${c}.createIndex(${J(b.keys, '{}')}, ${opts}) });`;
+      break;
+    case 'dropIndex':
+      if (!b.name || b.name === '_id_') throw new HttpError(400, 'Give the index name (not _id_)');
+      js = `out(${c}.dropIndex(${JSON.stringify(String(b.name))}));`;
+      break;
+    case 'createCollection':
+      js = `out(db.getSiblingDB(${JSON.stringify(dbName)}).createCollection(${JSON.stringify(col)}, ${opts}));`;
+      break;
+    case 'dropCollection':
+      if (b.confirm !== col) throw new HttpError(400, `Dropping deletes the collection and all its documents: send "confirm": "${col}" to mean it`);
+      js = `out({ dropped: ${c}.drop() });`;
+      break;
+    case 'renameCollection': {
+      const to = mongoName(b.to, 'new collection name');
+      protect.assertWritable('mongo', dbName, to);
+      js = `out(${c}.renameCollection(${JSON.stringify(to)}));`;
+      break;
+    }
+  }
+  res.json(await mongosh(req.params.id, js));
 });
 
 router.get('/mongo/users', async (req, res) => {
