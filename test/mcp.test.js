@@ -166,7 +166,9 @@ test('website addresses: /mcp/site/<site> has its own OAuth metadata and only we
   const tools = (await list.json()).result.tools;
   const names = tools.map((t) => t.name);
   assert.ok(names.includes('write_website_file') && names.includes('my_access'));
-  assert.ok(!names.includes('call_api') && !names.includes('run_command') && !names.includes('create_website'));
+  assert.ok(!names.includes('call_api') && !names.includes('create_website'));
+  // The owner has Terminal: run_command is offered here too (it starts in the website folder).
+  assert.ok(names.includes('run_command') && names.includes('website_command'));
   const w = tools.find((t) => t.name === 'write_website_file');
   assert.ok(!('site' in w.inputSchema.properties) && !('server' in w.inputSchema.properties), 'the website is filled in');
   assert.ok(!w.inputSchema.required.includes('site'));

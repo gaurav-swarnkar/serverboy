@@ -57,3 +57,25 @@ test('a website address works on that website only, and checks the person can se
   const names = _space.spaceTools(developer, { access: 'manage' }, { site: 'x' }).map((t) => t.name);
   assert.ok(names.includes('write_website_file') && !names.includes('call_api') && !names.includes('service_action'));
 });
+
+test('shell commands: the owner gets run_command on a website address too, a developer gets website_command', () => {
+  const { _space: sp } = require('../../lib/mcp');
+  const own = sp.spaceTools(owner, { access: 'manage' }, { site: 'x' }).map((t) => t.name);
+  assert.ok(own.includes('run_command') && own.includes('website_command'));
+  const dev = sp.spaceTools(developer, { access: 'manage' }, { site: 'x' }).map((t) => t.name);
+  assert.ok(dev.includes('website_command') && !dev.includes('run_command'));
+  assert.ok(!sp.spaceTools(owner, { access: 'read' }, { site: 'x' }).some((t) => t.name === 'run_command' || t.name === 'website_command'));
+});
+
+test('tool results carry structuredContent, and a file\'s text as its own block', () => {
+  const { _toolResult } = require('../../lib/mcp');
+  const html = '<!doctype html><script>let a="x"</script>\n'.repeat(400);
+  const r = _toolResult({ path: '/var/www/a/public_html/index.html', content: html });
+  assert.equal(r.structuredContent.content, html);
+  assert.equal(r.content[1].text, html);
+  assert.equal(JSON.parse(r.content[0].text).content, html);
+  assert.deepEqual(_toolResult([1, 2]).structuredContent, { items: [1, 2] });
+  assert.deepEqual(_toolResult('plain'), { content: [{ type: 'text', text: 'plain' }] });
+  const big = _toolResult({ path: 'x', content: 'y'.repeat(100000) });
+  assert.ok(big.structuredContent.content.length < 21000 && /cut: 100000/.test(big.structuredContent.content));
+});

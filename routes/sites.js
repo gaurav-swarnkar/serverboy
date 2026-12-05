@@ -152,6 +152,15 @@ router.post('/sites/:name/backend', async (req, res) => {
   res.json(jobs.create(req.params.id, `Backend for ${cfg.site}`, steps));
 });
 
+// A shell command in the website's folder, inside the backend's walls (its own user, no sudo).
+router.post('/sites/:name/backend/run', async (req, res) => {
+  scope.requireSite(req, req.params.name, 'edit');
+  const command = String(req.body?.command || '');
+  const r = await backend.runCommand(req.params.id, req.params.name, command, { folder: req.body?.folder, timeout: req.body?.timeout });
+  team.audit({ user: req.user.username, ip: req.ip, action: `Ran a command in the website ${r.site} (exit ${r.exitCode}): ${command.slice(0, 200)}` });
+  res.json(r);
+});
+
 router.get('/sites/:name/backend/logs', async (req, res) => {
   scope.requireSite(req, req.params.name, 'view');
   res.json({ logs: await backend.logs(req.params.id, req.params.name, req.query.lines) });
