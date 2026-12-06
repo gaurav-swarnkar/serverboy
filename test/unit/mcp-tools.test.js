@@ -119,3 +119,10 @@ test('api_access changes who may use an API, api_keys makes and revokes keys', a
   await tool('api_keys').run({ api_server: 'db-api', action: 'revoke', key_id: 'k1' }, c);
   assert.deepEqual(calls.at(-1).slice(0, 2), ['DELETE', '/servers/s1/mongo/apis/db-api/keys/k1']);
 });
+
+test('a developer asking for Node apps is sent to website_backend, not to the owner', () => {
+  const { _whyNoTool } = require('../../lib/mcp');
+  const why = _whyNoTool('list_node_apps', { user: developer, token: { access: 'manage' } });
+  assert.match(why, /website_backend/);
+  assert.match(why, /Do not ask the owner/);
+});

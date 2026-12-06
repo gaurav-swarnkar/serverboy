@@ -94,7 +94,11 @@ perServer.use((req, res, next) => {
   if (!known && !req.user.isOwner) return res.status(404).json({ error: `There is no Serverboy endpoint ${req.method} /api/servers/<id>${req.path}. Check the address.` });
   if (!can(req.user, needed)) {
     // The most common mix-up: changing a website's Nginx settings when the pages were meant.
-    const hint = /^\/sites\/[^/]+\/config$/.test(req.path) ? ' (Editing a website\'s Nginx settings is owner-only. To change its pages, change the files in its folder: File Manager, or write_website_file in the AI connector.)' : '';
+    const hint = /^\/sites\/[^/]+\/config$/.test(req.path)
+      ? ' (Editing a website\'s Nginx settings is owner-only. To change its pages, change the files in its folder: File Manager, or write_website_file in the AI connector.)'
+      : /^\/node-apps(\/|$)/.test(req.path) && can(req.user, 'sites')
+        ? ' You do not need it: run a Node.js backend in a website\'s own folder with Websites → Backend (AI connector: website_backend, and website_command for npm / node commands). It is set up, started and logged there, without the owner.'
+        : '';
     return res.status(403).json({ error: auth.deniedMessage(needed) + hint });
   }
   next();
