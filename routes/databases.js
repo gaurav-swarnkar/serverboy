@@ -16,7 +16,7 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 102
 
 // MongoDB operations on one database for anyone who may use it (POST /mongo/operation).
 const MONGO_READ_OPS = ['find', 'findOne', 'count', 'distinct', 'aggregate', 'listIndexes'];
-const MONGO_WRITE_OPS = ['insertOne', 'insertMany', 'updateOne', 'updateMany', 'replaceOne', 'deleteOne', 'deleteMany', 'createIndex', 'dropIndex', 'createCollection', 'dropCollection', 'renameCollection'];
+const MONGO_WRITE_OPS = ['insertOne', 'insertMany', 'updateOne', 'updateMany', 'replaceOne', 'deleteOne', 'deleteMany', 'createIndex', 'dropIndex', 'createCollection', 'setValidation', 'dropCollection', 'renameCollection'];
 
 // Which database each route touches, and the access level it needs (see lib/scope.js).
 // 'all' = only for users who may use every database.
@@ -557,9 +557,30 @@ router.post('/mongo/operation', async (req, res) => {
       if (!b.name || b.name === '_id_') throw new HttpError(400, 'Give the index name (not _id_)');
       js = `out(${c}.dropIndex(${JSON.stringify(String(b.name))}));`;
       break;
-    case 'createCollection':
-      js = `out(db.getSiblingDB(${JSON.stringify(dbName)}).createCollection(${JSON.stringify(col)}, ${opts}));`;
+    case 'createCollection': {
+      // Optionally with JSON Schema validation (options.validator) and indexes in the same call.
+      const indexes = (Array.isArray(b.indexes) ? b.indexes : []).map((ix) => `${c}.createIndex(${J(ix?.keys, '{}')}, ${J(ix?.options, '{}')})`);
+      if ((b.indexes || []).some((ix) => !ix?.keys || !Object.keys(ix.keys).length)) throw new HttpError(400, 'Each index needs keys, like {"keys": {"email": 1}, "options": {"unique": true}}');
+      js = `const d = db.getSiblingDB(${JSON.stringify(dbName)}); if (d.getCollectionNames().includes(${JSON.stringify(col)})) throw new Error('The collection ' + ${JSON.stringify(col)} + ' already exists (use setValidation / createIndex to change it)'); d.createCollection(${JSON.stringify(col)}, ${opts}); out({ ok: 1, created: ${JSON.stringify(col)}, indexes: [${indexes.join(', ')}] });`;
       break;
+    }
+    case 'setValidation': {
+      // JSON Schema validation on an existing collection (collMod): only these three settings.
+      const v = b.options && typeof b.options === 'object' ? b.options : {};
+      const cmd = { collMod: col };
+      if (v.validator !== undefined) cmd.validator = v.validator;
+      if (v.validationLevel !== undefined) {
+        if (!['off', 'strict', 'moderate'].includes(v.validationLevel)) throw new HttpError(400, 'validationLevel: off, strict or moderate');
+        cmd.validationLevel = v.validationLevel;
+      }
+      if (v.validationAction !== undefined) {
+        if (!['error', 'warn'].includes(v.validationAction)) throw new HttpError(400, 'validationAction: error or warn');
+        cmd.validationAction = v.validationAction;
+      }
+      if (Object.keys(cmd).length === 1) throw new HttpError(400, 'Give options.validator (e.g. {"$jsonSchema": {...}}), validationLevel or validationAction');
+      js = `out(db.getSiblingDB(${JSON.stringify(dbName)}).runCommand(${J(cmd, '{}')}));`;
+      break;
+    }
     case 'dropCollection':
       if (b.confirm !== col) throw new HttpError(400, `Dropping deletes the collection and all its documents: send "confirm": "${col}" to mean it`);
       js = `out({ dropped: ${c}.drop() });`;

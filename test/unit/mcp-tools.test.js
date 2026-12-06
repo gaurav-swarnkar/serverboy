@@ -87,3 +87,35 @@ test('database work: anyone with the Databases permission gets database_operatio
   assert.ok(!names({ isOwner: false, permissions: ['sites', 'files'] }, 'manage').includes('database_operation'));
   assert.ok(!names(developer, 'read').includes('database_operation'), 'look-only connections cannot change data');
 });
+
+test('api_access changes who may use an API, api_keys makes and revokes keys', async () => {
+  const { TOOLS } = require('../../lib/mcp');
+  const tool = (n) => TOOLS.find((t) => t.name === n);
+  for (const n of ['api_access', 'api_keys']) assert.ok(names(developer, 'manage').includes(n), n);
+  const { _space: sp } = require('../../lib/mcp');
+  assert.ok(sp.spaceTools(developer, { access: 'manage' }, { site: 'x' }).some((t) => t.name === 'api_keys'));
+  const calls = [];
+  const api = { title: 'Users', collection: 'users', ops: { list: 'public', get: 'public', count: 'public', create: 'public', update: 'public', delete: 'public' }, filter: {}, set: {} };
+  const c = {
+    sid: async () => 's1',
+    api: async (method, url, body) => {
+      calls.push([method, url, body]);
+      if (method === 'GET') return { apis: { users: api }, keys: [{ id: 'k1', label: 'app', prefix: 'sbk_abcd', access: { '*': ['read'] } }] };
+      if (url.endsWith('/keys')) return { id: 'k2', label: body.label, key: 'sbk_secret', access: body.access };
+      return {};
+    },
+  };
+  const out = await tool('api_access').run({ api_server: 'db-api', api: 'users', template: 'managed', ops: { list: 'key' } }, c);
+  assert.deepEqual(out.now, { list: 'key', get: 'public', count: 'public', create: 'key', update: 'key', delete: 'key' });
+  const put = calls.find((x) => x[0] === 'PUT');
+  assert.equal(put[1], '/servers/s1/mongo/apis/db-api/resources/users');
+  assert.equal(put[2].slug, 'users');
+  assert.equal(put[2].collection, 'users', 'the rest of the API is kept');
+  await assert.rejects(tool('api_access').run({ api_server: 'db-api', api: 'users', ops: { create: 'anyone' } }, c), /public, key or off/);
+  await assert.rejects(tool('api_access').run({ api_server: 'db-api', api: 'nope', ops: {} }, c), /no API "nope"/);
+  assert.equal((await tool('api_keys').run({ api_server: 'db-api', action: 'list' }, c))[0].id, 'k1');
+  const k = await tool('api_keys').run({ api_server: 'db-api', action: 'create', label: 'admin app', access: { users: ['read', 'create'] } }, c);
+  assert.equal(k.key, 'sbk_secret');
+  await tool('api_keys').run({ api_server: 'db-api', action: 'revoke', key_id: 'k1' }, c);
+  assert.deepEqual(calls.at(-1).slice(0, 2), ['DELETE', '/servers/s1/mongo/apis/db-api/keys/k1']);
+});
