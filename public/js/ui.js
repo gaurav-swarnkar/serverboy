@@ -330,10 +330,175 @@ export function hasAll(kind) {
   return Boolean(u) && (u.isOwner || !Array.isArray(u.scope?.[kind]));
 }
 
+// A floating panel next to a button (menus, the "Needs attention" list). Closes on a click
+// outside, Esc or scrolling the page. Only one is open at a time.
+export function popover(anchor, el, { className = '', onClose } = {}) {
+  document.querySelectorAll('.popover').forEach((m) => m._close?.());
+  el.classList.add('popover', ...className.split(' ').filter(Boolean));
+  document.body.append(el);
+  const place = () => {
+    const r = anchor.getBoundingClientRect();
+    const w = el.offsetWidth;
+    const h = el.offsetHeight;
+    el.style.position = 'fixed';
+    el.style.right = 'auto';
+    el.style.left = `${Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8))}px`;
+    el.style.top = `${r.bottom + 6 + h > window.innerHeight - 8 && r.top - h - 6 > 8 ? r.top - h - 6 : r.bottom + 6}px`;
+  };
+  place();
+  const onDoc = (e) => !el.contains(e.target) && !anchor.contains(e.target) && close();
+  const onKey = (e) => {
+    if (e.key !== 'Escape') return;
+    close();
+    anchor.focus();
+  };
+  const onScroll = (e) => !el.contains(e.target) && close();
+  anchor.setAttribute('aria-expanded', 'true');
+  function close() {
+    el.remove();
+    anchor.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('mousedown', onDoc, true);
+    document.removeEventListener('keydown', onKey);
+    window.removeEventListener('scroll', onScroll, true);
+    window.removeEventListener('resize', close);
+    onClose?.();
+  }
+  el._close = close;
+  setTimeout(() => {
+    document.addEventListener('mousedown', onDoc, true);
+    document.addEventListener('keydown', onKey);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', close);
+  });
+  return { close, place };
+}
+
+// What the person chose to ignore, per browser: { [scope]: { [id]: time } }. An id should
+// change when the problem changes (for example it names the APIs), so a new problem shows again.
+const IGNORED_KEY = 'sb-ignored';
+function ignoredOf(scope) {
+  try {
+    return JSON.parse(localStorage.getItem(IGNORED_KEY) || '{}')[scope] || {};
+  } catch {
+    return {};
+  }
+}
+function setIgnored(scope, id, on) {
+  try {
+    const all = JSON.parse(localStorage.getItem(IGNORED_KEY) || '{}');
+    all[scope] = all[scope] || {};
+    if (on) all[scope][id] = Date.now();
+    else delete all[scope][id];
+    localStorage.setItem(IGNORED_KEY, JSON.stringify(all));
+  } catch {
+    /* private window: ignoring lasts until the page reloads */
+  }
+}
+
+// "Needs attention" button for a page header: a count, coloured by the worst item, that opens a
+// list where each item can be fixed (its actions) or ignored; ignored ones stay one click away.
+//   items: [{ id, level: 'bad'|'warn'|'info', title, detail?, actions?: [{ label, onClick, primary?, danger? }] }]
+// Returns the button (to put in the page), or null when there is nothing at all.
+const LEVELS = { bad: 0, warn: 1, info: 2 };
+export function attentionButton(scope, items) {
+  if (!items.length) return null;
+  const memo = {};
+  const ignored = () => Object.assign(ignoredOf(scope), memo);
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'btn-sm attn-btn';
+  btn.setAttribute('aria-haspopup', 'dialog');
+  btn.setAttribute('aria-expanded', 'false');
+  let panel = null;
+  const sorted = [...items].sort((a, b) => LEVELS[a.level] - LEVELS[b.level]);
+  const paint = () => {
+    const ign = ignored();
+    const open = sorted.filter((i) => !ign[i.id]);
+    const worst = open[0]?.level;
+    btn.className = `btn-sm attn-btn ${worst ? `attn-${worst}` : 'attn-none'}`;
+    btn.innerHTML = open.length ? `<span class="attn-dot"></span>${open.length} to check` : '✓ All checked';
+    btn.title = open.length ? 'Things on this page that need attention' : `${sorted.length} ignored item(s)`;
+  };
+  const draw = (showIgnored) => {
+    const ign = ignored();
+    const open = sorted.filter((i) => !ign[i.id]);
+    const hidden = sorted.filter((i) => ign[i.id]);
+    const row = (it, isIgnored) => {
+      const li = document.createElement('li');
+      li.className = `attn-item attn-${it.level}${isIgnored ? ' ignored' : ''}`;
+      li.innerHTML = `<div class="attn-title">${it.title}</div>${it.detail ? `<div class="attn-detail">${it.detail}</div>` : ''}<div class="attn-acts"></div>`;
+      const acts = li.querySelector('.attn-acts');
+      for (const a of isIgnored ? [] : it.actions || []) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `btn-sm ${a.primary ? 'btn-primary' : ''} ${a.danger ? 'btn-danger' : ''}`;
+        b.textContent = a.label;
+        b.onclick = () => {
+          panel?.close();
+          a.onClick();
+        };
+        acts.append(b);
+      }
+      const t = document.createElement('button');
+      t.type = 'button';
+      t.className = 'btn-sm btn-ghost attn-ignore';
+      t.textContent = isIgnored ? 'Show again' : 'Ignore';
+      t.title = isIgnored ? 'Count it again' : 'Hide it in this browser until it changes';
+      t.onclick = () => {
+        if (isIgnored) delete memo[it.id];
+        else memo[it.id] = Date.now();
+        setIgnored(scope, it.id, !isIgnored);
+        paint();
+        fill(showIgnored);
+      };
+      acts.append(t);
+      return li;
+    };
+    const box = document.createElement('div');
+    box.innerHTML = `<div class="attn-head"><b>Needs attention</b><span class="muted small">${open.length ? `${open.length} open` : 'Nothing open'}</span></div>`;
+    const ul = document.createElement('ul');
+    ul.className = 'attn-list';
+    open.forEach((it) => ul.append(row(it, false)));
+    if (!open.length) ul.innerHTML = '<li class="attn-empty">All checked. Ignored items are below.</li>';
+    box.append(ul);
+    if (hidden.length) {
+      const more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'btn-ghost btn-sm attn-more';
+      more.textContent = showIgnored ? `Hide ignored (${hidden.length})` : `Show ignored (${hidden.length})`;
+      more.onclick = () => fill(!showIgnored);
+      box.append(more);
+      if (showIgnored) {
+        const ul2 = document.createElement('ul');
+        ul2.className = 'attn-list';
+        hidden.forEach((it) => ul2.append(row(it, true)));
+        box.append(ul2);
+      }
+    }
+    return box;
+  };
+  function fill(showIgnored) {
+    if (!panel) return;
+    panel.el.replaceChildren(draw(showIgnored));
+    panel.place();
+  }
+  btn.onclick = () => {
+    if (panel) return panel.close();
+    const el = document.createElement('div');
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-label', 'Needs attention');
+    const p = popover(btn, el, { className: 'attn-panel', onClose: () => (panel = null) });
+    panel = { el, place: p.place, close: p.close };
+    fill(false);
+    el.querySelector('button')?.focus();
+  };
+  paint();
+  return btn;
+}
+
 // A small popup menu next to a button: items [{ label, onClick, href, danger, disabled, title }] or
 // 'divider' / { head: 'text' }. Closes on a click outside, Esc, scrolling or choosing an item.
 export function popMenu(anchor, items) {
-  document.querySelectorAll('.pop-menu').forEach((m) => m._close?.());
   const m = document.createElement('div');
   m.className = 'menu pop-menu';
   m.setAttribute('role', 'menu');
@@ -364,28 +529,7 @@ export function popMenu(anchor, items) {
     };
     m.append(a);
   }
-  document.body.append(m);
-  const r = anchor.getBoundingClientRect();
-  const w = m.offsetWidth;
-  const h = m.offsetHeight;
-  m.style.position = 'fixed';
-  m.style.left = `${Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8))}px`;
-  m.style.top = `${r.bottom + 6 + h > window.innerHeight - 8 ? Math.max(8, r.top - h - 6) : r.bottom + 6}px`;
-  m.style.right = 'auto';
-  const onDoc = (e) => !m.contains(e.target) && e.target !== anchor && close();
-  const onKey = (e) => e.key === 'Escape' && close();
-  function close() {
-    m.remove();
-    document.removeEventListener('mousedown', onDoc, true);
-    document.removeEventListener('keydown', onKey);
-    window.removeEventListener('scroll', close, true);
-  }
-  m._close = close;
-  setTimeout(() => {
-    document.addEventListener('mousedown', onDoc, true);
-    document.addEventListener('keydown', onKey);
-    window.addEventListener('scroll', close, true);
-  });
+  const { close } = popover(anchor, m);
   m.querySelector('a:not(.disabled)')?.focus();
   return { close };
 }

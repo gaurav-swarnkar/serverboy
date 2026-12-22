@@ -6,7 +6,7 @@
 //   #/s/<id>/apis/s/<server>/<tab>        one API server: apis | keys | settings
 // An "API server" is the small service (one per database) that answers the requests; most
 // people never need to look at it.
-import { api, esc, toast, run, modal, confirmDialog, formDialog, showJob, onAction, loadingHtml, errorHtml, hasAll, can, popMenu } from '../ui.js';
+import { api, esc, toast, run, modal, confirmDialog, formDialog, showJob, onAction, loadingHtml, errorHtml, hasAll, can, popMenu, attentionButton } from '../ui.js';
 import { mountSwagger } from './swagger.js';
 import { endpointTable } from './api-endpoints.js';
 import { OPS, WHO, summary, baseUrl, pathOf, catalog, inferFields, docsText, downloadText } from './api-docs.js';
@@ -201,7 +201,7 @@ function whoCan(ops, list) {
 }
 const READS = ['list', 'get', 'count'];
 const WRITES = ['create', 'update', 'delete'];
-const homeState = { tab: 'apis', where: '', q: '', picked: new Set() };
+const homeState = { tab: 'apis', where: '', q: '', picked: new Set(), open: new Map(), limit: 100 };
 
 async function renderHome(el, ctx, route = {}) {
   if (route.tab) homeState.tab = route.tab;
@@ -253,13 +253,33 @@ async function renderHome(el, ctx, route = {}) {
   const priv = all.filter((a) => a.where === PRIVATE);
   if (priv.length) places.push({ id: PRIVATE, label: 'Private (no website)', apis: priv, groups: [...new Set(priv.map((a) => a.groupKey))].sort() });
 
-  // What needs attention, in one place.
-  const notices = [];
-  for (const c of copies) notices.push({ cls: 'warn', text: `<b>${esc(c.name)}</b> is an unused copy of <b>${esc(c.copyOf)}</b> (a restored backup).`, acts: hasAll('databases') ? [['deleteCopy', 'Delete copy', c.name, 'btn-danger'], ['independent', 'Make it separate', c.name]] : [] });
-  for (const s of live.filter((x) => x.status !== 'online')) notices.push({ cls: 'bad', text: `API server <b>${esc(s.name)}</b> is ${esc(s.status)}: its ${s.apis.length} API(s) do not answer.`, acts: [['diagnoseSvc', 'Diagnose and fix', s.name, 'btn-primary']] });
-  for (const s of live.filter((x) => x.needsUpgrade)) notices.push({ cls: 'warn', text: `<b>${esc(s.name)}</b> runs an older API engine.`, acts: [['upgrade', 'Update engine', s.name, 'btn-primary']] });
+  // What needs attention: in the header's "N to check" list (each can be fixed or ignored),
+  // and as a small mark on the rows it is about. Never as banners over the page.
+  const issues = [];
+  for (const c of copies)
+    issues.push({
+      id: `copy:${c.name}`,
+      level: 'warn',
+      title: `Unused copy: <b>${esc(c.name)}</b>`,
+      detail: `A restored backup of ${esc(c.copyOf)}. It answers nothing; delete it, or make it a separate API server if you want to use it.`,
+      actions: hasAll('databases') ? [{ label: 'Delete copy', danger: true, onClick: () => deleteCopy(c.name) }, { label: 'Make it separate', onClick: () => makeSeparate(c.name) }] : [],
+    });
+  for (const s of live.filter((x) => x.status !== 'online'))
+    issues.push({ id: `down:${s.name}:${s.status}`, level: 'bad', title: `<b>${esc(s.name)}</b> is ${esc(s.status)}`, detail: `Its ${s.apis.length} API(s) do not answer.`, actions: [{ label: 'Diagnose and fix', primary: true, onClick: () => diagnose(ctx, s.name, null, reload) }] });
+  for (const s of live.filter((x) => x.needsUpgrade))
+    issues.push({ id: `engine:${s.name}`, level: 'warn', title: `<b>${esc(s.name)}</b> runs an older API engine`, detail: 'Update it to add APIs and change settings. Addresses and keys stay.', actions: canEditDb(s.database) ? [{ label: 'Update engine', primary: true, onClick: () => upgrade(ctx, s.name, reload) }] : [] });
   const risky = all.filter((a) => a.ops?.delete === 'public' && /user|admin|account|auth|login|member|password/i.test(`${a.slug} ${a.collection} ${a.group}`));
-  if (risky.length) notices.push({ cls: 'warn', text: `Anyone on the internet can change and delete ${risky.map((a) => `<b>${esc(a.title)}</b>`).join(', ')}. Fine while you build; require a key before real people sign up.`, acts: [['pickRisky', 'Select them', '']] });
+  const riskyKeys = new Set(risky.map((a) => a.key));
+  if (risky.length)
+    issues.push({
+      id: `open-delete:${[...riskyKeys].sort().join(',')}`,
+      level: 'warn',
+      title: `Anyone can delete ${risky.length === 1 ? `<b>${esc(risky[0].title)}</b>` : `${risky.length} user / admin APIs`}`,
+      detail: `${risky.length > 1 ? `${risky.map((a) => esc(a.title)).join(', ')}. ` : ''}Fine while you build; require a key before real people sign up.`,
+      actions: risky.some((a) => a.canEdit) ? [{ label: risky.length === 1 ? 'Require a key…' : 'Select them', primary: true, onClick: () => (risky.length === 1 ? accessDialog(risky) : selectRisky()) }] : [],
+    });
+  const attention = attentionButton(`apis:${ctx.server.id}`, issues);
+  if (attention) el.querySelector('.page-head .row').prepend(attention);
 
   const tabs = [
     ['apis', `APIs <span class="muted">${all.length}</span>`],
@@ -267,7 +287,6 @@ async function renderHome(el, ctx, route = {}) {
     ['data', 'Collections'],
   ];
   body.innerHTML = `
-    ${notices.length ? `<div class="api-notices">${notices.map((n) => `<div class="api-notice ${n.cls}"><span class="grow">${n.text}</span>${n.acts.map(([act, label, svc, cls]) => `<button class="btn-sm ${cls || ''}" data-action="${act}" data-svc="${esc(svc)}">${label}</button>`).join('')}</div>`).join('')}</div>` : ''}
     <div class="tabs">${tabs.map(([id, label]) => `<button class="${homeState.tab === id ? 'active' : ''}" data-action="tab" data-tab="${id}">${label}</button>`).join('')}</div>
     <div id="home-tab"></div>`;
   const tabEl = body.querySelector('#home-tab');
@@ -291,12 +310,17 @@ async function renderHome(el, ctx, route = {}) {
     const q = homeState.q.trim().toLowerCase();
     const shown = q ? inView.filter((a) => `${a.title} ${a.slug} ${a.path} ${a.collection} ${a.svc.database} ${a.group}`.toLowerCase().includes(q)) : inView;
     const count = (list) => `<span class="tree-n">${list.length}</span>`;
+    // Few websites: all open. Many: only the one being looked at, unless opened by hand.
+    const isOpen = (id) => homeState.open.get(id) ?? (places.length <= 4 || site === id);
     const tree = `<nav class="api-tree">
         <a href="#" data-action="go" data-where="" class="${!homeState.where ? 'on' : ''}">All APIs ${count(all)}</a>
         ${places
           .map(
-            (p) => `<a href="#" data-action="go" data-where="${esc(p.id)}" class="tree-site ${homeState.where === p.id ? 'on' : ''}" title="${esc(p.label)}">${p.id === PRIVATE ? '🔒' : '🌐'} <span class="tree-label">${esc(p.id === PRIVATE ? p.label : p.label.replace(/\.\d+-\d+-\d+-\d+\.sslip\.io$/, ''))}</span>${count(p.apis)}</a>
-            ${p.groups.map((g) => `<a href="#" data-action="go" data-where="${esc(`${p.id}|${g}`)}" class="tree-group ${homeState.where === `${p.id}|${g}` ? 'on' : ''}">📁 <span class="tree-label">${g ? esc(g) : '<i class="muted">no group</i>'}</span>${count(p.apis.filter((a) => a.groupKey === g))}</a>`).join('')}`,
+            (p) => {
+              const open = isOpen(p.id);
+              return `<div class="tree-row"><button type="button" class="tree-toggle" data-action="toggleSite" data-site="${esc(p.id)}" aria-expanded="${open}" aria-label="${open ? 'Hide' : 'Show'} the groups of ${esc(p.label)}" ${p.groups.length ? '' : 'disabled'}>${open ? '▾' : '▸'}</button><a href="#" data-action="go" data-where="${esc(p.id)}" class="tree-site ${homeState.where === p.id ? 'on' : ''}" title="${esc(p.label)}">${p.id === PRIVATE ? '🔒' : '🌐'} <span class="tree-label">${esc(p.id === PRIVATE ? p.label : p.label.replace(/\.\d+-\d+-\d+-\d+\.sslip\.io$/, ''))}</span>${count(p.apis)}</a></div>
+            ${open ? p.groups.map((g) => `<a href="#" data-action="go" data-where="${esc(`${p.id}|${g}`)}" class="tree-group ${homeState.where === `${p.id}|${g}` ? 'on' : ''}">📁 <span class="tree-label">${g ? esc(g) : '<i class="muted">no group</i>'}</span>${count(p.apis.filter((a) => a.groupKey === g))}</a>`).join('') : ''}`;
+            },
           )
           .join('')}
       </nav>
@@ -326,14 +350,16 @@ async function renderHome(el, ctx, route = {}) {
     }
     const rank = (k) => (k.startsWith(`${PRIVATE}|`) ? `~${k}` : k);
     const order = [...sections.keys()].sort((x, y) => (rank(x) < rank(y) ? -1 : rank(x) > rank(y) ? 1 : 0));
+    let budget = homeState.limit;
     const rowHtml = (a) => {
+      if (budget-- <= 0) return '';
       const r = whoCan(a.ops, READS);
       const w = whoCan(a.ops, WRITES);
       return `<tr class="${homeState.picked.has(a.key) ? 'picked' : ''}">
         <td class="pick">${a.canEdit ? `<input type="checkbox" data-pick="${esc(a.key)}" ${homeState.picked.has(a.key) ? 'checked' : ''} aria-label="Select ${esc(a.title)}">` : ''}</td>
         <td><a href="${ctx.apiUrl(a.svc.name, a.slug)}" class="api-name">${esc(a.title)}</a>${a.svc.status === 'online' ? '' : ' <span class="badge bad">not answering</span>'}<div class="mono small muted">${esc(a.path)}</div><div class="show-narrow small">Read <span class="badge ${r.cls}">${r.word}</span> Change <span class="badge ${w.cls === 'ok' ? 'warn' : w.cls}">${w.word}</span></div></td>
         <td class="hide-narrow"><span class="badge ${r.cls}" title="${esc(r.title || 'See the list and single items')}">${r.word}</span></td>
-        <td class="hide-narrow"><span class="badge ${w.cls === 'ok' ? 'warn' : w.cls}" title="${esc(w.title || 'Add, change and delete')}">${w.word}</span></td>
+        <td class="hide-narrow"><span class="badge ${w.cls === 'ok' ? 'warn' : w.cls}" title="${esc(w.title || 'Add, change and delete')}">${w.word}</span>${riskyKeys.has(a.key) ? ' <span class="row-flag" title="Anyone on the internet can delete these records">!</span>' : ''}</td>
         <td class="small muted hide-narrow" title="Database → collection">${esc(a.svc.database)} → ${esc(a.collection)}</td>
         <td class="actions"><a class="btn btn-sm hide-narrow" href="${ctx.apiUrl(a.svc.name, a.slug, 'play')}">Open</a><button class="btn-sm btn-ghost" data-action="rowMenu" data-key="${esc(a.key)}" aria-label="More for ${esc(a.title)}">⋯</button></td></tr>`;
     };
@@ -357,7 +383,8 @@ async function renderHome(el, ctx, route = {}) {
           ${
             shown.length
               ? `<div class="table-wrap"><table class="api-table"><thead><tr><th class="pick">${shown.some((a) => a.canEdit) ? '<input type="checkbox" data-action="pickAll" aria-label="Select all shown">' : ''}</th><th>API</th><th class="hide-narrow" title="See the list and single items">Read</th><th class="hide-narrow" title="Add, change and delete">Change</th><th class="hide-narrow">Data</th><th></th></tr></thead>
-                <tbody>${order.map((k) => sectionHead(k) + sections.get(k).map(rowHtml).join('')).join('')}</tbody></table></div>`
+                <tbody>${order.map((k) => (budget > 0 ? sectionHead(k) + sections.get(k).map(rowHtml).join('') : '')).join('')}</tbody></table></div>
+                ${shown.length > homeState.limit ? `<div class="api-more"><span class="small muted">Showing ${homeState.limit} of ${shown.length}.</span> <button class="btn-sm" data-action="showMore">Show more</button></div>` : ''}`
               : `<div class="empty">${q ? 'Nothing matches.' : 'No APIs here.'}</div>`
           }
         </div>
@@ -365,6 +392,7 @@ async function renderHome(el, ctx, route = {}) {
     const qEl = tabEl.querySelector('#api-q');
     qEl.addEventListener('input', () => {
       homeState.q = qEl.value;
+      homeState.limit = 100;
       clearTimeout(qEl._t);
       qEl._t = setTimeout(() => {
         drawApis();
@@ -427,6 +455,7 @@ async function renderHome(el, ctx, route = {}) {
   }
   function go(where) {
     homeState.where = where || '';
+    homeState.limit = 100;
     homeState.tab = 'apis';
     draw();
   }
@@ -543,11 +572,15 @@ async function renderHome(el, ctx, route = {}) {
           : { label: 'Delete API server…', danger: true, disabled: !can, href: ctx.svcUrl(s.name, 'settings'), title: 'In its settings: you can move its APIs to another API server first' },
       ]);
     },
-    pickRisky: () => {
-      for (const a of risky) if (a.canEdit) homeState.picked.add(a.key);
-      homeState.where = '';
-      homeState.tab = 'apis';
-      draw();
+    toggleSite: ({ site }) => {
+      const [cur] = homeState.where.split('|');
+      const now = homeState.open.get(site) ?? (places.length <= 4 || cur === site);
+      homeState.open.set(site, !now);
+      drawApis();
+    },
+    showMore: () => {
+      homeState.limit += 200;
+      drawApis();
     },
     clearPick: () => {
       homeState.picked.clear();
@@ -560,19 +593,23 @@ async function renderHome(el, ctx, route = {}) {
       const list = all.filter((x) => x.where === site && x.groupKey === group && x.canEdit);
       await groupDialog(list, list[0]?.group || group);
     },
-    upgrade: ({ svc }) => upgrade(ctx, svc, reload),
-    diagnoseSvc: ({ svc }) => diagnose(ctx, svc, null, reload),
     mount: ({ svc }) => mountDialog(ctx, svc, reload),
     renameFolder: ({ site, folder }) => renameFolderDialog(ctx, site, folder, reload),
-    deleteCopy: ({ svc }) => deleteCopy(svc),
-    independent: async ({ svc }) => {
-      const r = await run(null, () => api(`${ctx.base}/${encodeURIComponent(svc)}/move-port`, { method: 'POST' }));
-      if (r) {
-        toast(r.changes.join('. '), 'ok', 9000);
-        reload();
-      }
-    },
   });
+  function selectRisky() {
+    for (const a of risky) if (a.canEdit) homeState.picked.add(a.key);
+    homeState.where = '';
+    homeState.q = '';
+    homeState.tab = 'apis';
+    draw();
+  }
+  async function makeSeparate(svc) {
+    const r = await run(null, () => api(`${ctx.base}/${encodeURIComponent(svc)}/move-port`, { method: 'POST' }));
+    if (r) {
+      toast(r.changes.join('. '), 'ok', 9000);
+      reload();
+    }
+  }
   async function deleteCopy(svc) {
     if (!(await confirmDialog(`Delete the copy ${svc}? Its folder /var/www/${svc} is removed. The API server it was copied from and all data in the database stay as they are.`, { danger: true, confirmLabel: 'Delete copy' }))) return;
     if (await run(null, () => api(`${ctx.base}/${encodeURIComponent(svc)}`, { method: 'DELETE' }), 'Copy deleted')) reload();
