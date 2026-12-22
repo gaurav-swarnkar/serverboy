@@ -30,7 +30,7 @@ Installers target **Ubuntu 22.04 / 24.04** (Azure's default images) and Debian.
 
 ## Quick start (on your own computer)
 
-You need [Node.js 20.12+](https://nodejs.org).
+You need [Node.js 20.19+](https://nodejs.org).
 
 ```bash
 git clone <this repo> serverboy
