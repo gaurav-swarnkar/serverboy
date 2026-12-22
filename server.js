@@ -111,6 +111,7 @@ perServer.use(require('./routes/databases'));
 perServer.use(require('./routes/dataapi'));
 perServer.use(require('./routes/sites'));
 perServer.use(require('./routes/nodeapps'));
+perServer.use(require('./routes/projects'));
 perServer.use(require('./routes/backups'));
 perServer.use(require('./routes/dockerapps'));
 require('./lib/backups').startScheduler();

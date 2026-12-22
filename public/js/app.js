@@ -30,6 +30,7 @@ const views = {
   databases: () => import('./views/databases.js'),
   apis: () => import('./views/apis.js'),
   sites: () => import('./views/sites.js'),
+  projects: () => import('./views/projects.js'),
   nodeapps: () => import('./views/nodeapps.js'),
   firewall: () => import('./views/firewall.js'),
   jobs: () => import('./views/jobs.js'),
@@ -58,6 +59,7 @@ const VIEW_PERMISSION = {
   storage: 'system',
   services: 'services',
   sites: 'sites',
+  projects: 'sites',
   nodeapps: 'nodeapps',
   databases: 'databases',
   apis: 'databases',
@@ -72,7 +74,7 @@ const VIEW_PERMISSION = {
 
 const SERVER_NAV = [
   ['Main menu', [['dashboard', 'home', 'Dashboard'], ['terminal', 'terminal', 'Terminal'], ['files', 'folder', 'File Manager']]],
-  ['Hosting', [['sites', 'globe', 'Websites'], ['nodeapps', 'hexagon', 'Node Apps'], ['databases', 'database', 'Databases'], ['apis', 'plug', 'APIs'], ['oneclick', 'grid', '1-click apps']]],
+  ['Hosting', [['sites', 'globe', 'Websites'], ['projects', 'branch', 'Projects'], ['nodeapps', 'hexagon', 'Node Apps'], ['databases', 'database', 'Databases'], ['apis', 'plug', 'APIs'], ['oneclick', 'grid', '1-click apps']]],
   ['Software', [['apps', 'package', 'App Store'], ['services', 'sliders', 'Services'], ['storage', 'drive', 'Disk & cleanup']]],
   ['Security', [['backups', 'archive', 'Backups'], ['firewall', 'shield', 'Firewall'], ['jobs', 'list', 'Tasks']]],
 ];
@@ -102,6 +104,7 @@ const PAGE_INFO = {
   services: ['Services', 'Start, stop and check the programs running on your server.'],
   storage: ['Disk & cleanup', 'See what fills the disk and clean up safely.'],
   sites: ['Websites', 'Host domains, preview in test mode, go live with free HTTPS.'],
+  projects: ['Projects', 'One main website, a branch website per team member: save, send to main, merge.'],
   nodeapps: ['Node Apps', 'Deploy and run Node.js apps with PM2.'],
   databases: ['Databases', 'Manage MongoDB and MariaDB, like phpMyAdmin.'],
   apis: ['APIs', 'Let websites and apps use your data, safely.'],

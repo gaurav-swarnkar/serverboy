@@ -800,3 +800,14 @@ tr.deploy-live td { background: color-mix(in srgb, var(--accent-soft) 50%, trans
 .hc-ignored { margin: 8px 0 4px; }
 .hc-ignored summary { cursor: pointer; padding: 4px 0; }
 .hc-problem.ignored { opacity: .75; }
+
+/* Projects: changes (diff) view */
+.diff { font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12px; line-height: 1.5; border: 1px solid var(--border); border-radius: 10px; overflow: auto; max-height: 60vh; background: var(--panel); }
+.diff > div { white-space: pre; padding: 0 10px; min-height: 1.5em; }
+.diff .d-add { background: var(--ok-soft); color: var(--ok); }
+.diff .d-del { background: var(--bad-soft); color: var(--bad); }
+.diff .d-hunk { color: var(--muted); background: var(--accent-soft); }
+.diff .d-file { font-weight: 600; margin-top: 8px; border-top: 1px solid var(--border); padding-top: 6px; }
+.d-plus { color: var(--ok); }
+.d-minus { color: var(--bad); }
+.project .pr-list { border-bottom: 1px solid var(--border); }

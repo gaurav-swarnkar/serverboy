@@ -126,3 +126,10 @@ test('a developer asking for Node apps is sent to website_backend, not to the ow
   assert.match(why, /website_backend/);
   assert.match(why, /Do not ask the owner/);
 });
+
+test('project: developers (Websites permission) get it, also on their website address', () => {
+  const { _space: sp } = require('../../lib/mcp');
+  assert.ok(names(developer, 'manage').includes('project'));
+  assert.ok(sp.spaceTools(developer, { access: 'manage' }, { site: 'x' }).some((t) => t.name === 'project'));
+  assert.ok(!names({ isOwner: false, permissions: ['databases'] }, 'manage').includes('project'));
+});
