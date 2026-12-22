@@ -1,12 +1,12 @@
 // APIs: let websites and apps use MongoDB data over HTTPS, in plain words.
-//   #/s/<id>/apis                         all APIs, by database and collection
+//   #/s/<id>/apis                         all APIs: website → API folder → group → API
 //   #/s/<id>/apis/docs/<server>/<slug|all> Swagger docs
 //   #/s/<id>/apis/new[/<db>/<collection>] make a new API
 //   #/s/<id>/apis/a/<server>/<slug>/<tab> one API: endpoints | play | setup | keys
 //   #/s/<id>/apis/s/<server>/<tab>        one API server: apis | keys | settings
 // An "API server" is the small service (one per database) that answers the requests; most
 // people never need to look at it.
-import { api, esc, toast, run, modal, confirmDialog, formDialog, showJob, onAction, loadingHtml, errorHtml, hasAll, can } from '../ui.js';
+import { api, esc, toast, run, modal, confirmDialog, formDialog, showJob, onAction, loadingHtml, errorHtml, hasAll, can, popMenu } from '../ui.js';
 import { mountSwagger } from './swagger.js';
 import { endpointTable } from './api-endpoints.js';
 import { OPS, WHO, summary, baseUrl, pathOf, catalog, inferFields, docsText, downloadText } from './api-docs.js';
@@ -56,7 +56,7 @@ function copy(text) {
 export async function render(el, { server, rest }) {
   const parts = rest.map((x) => decodeURIComponent(x));
   const ctx = makeCtx(server);
-  if (parts[0] === 'new') return renderNew(el, ctx, { db: parts[1], collection: parts[2] === '-' ? '' : parts[2], service: parts[3] });
+  if (parts[0] === 'new') return renderNew(el, ctx, { db: parts[1], collection: parts[2] === '-' ? '' : parts[2], service: parts[3], group: parts[4] });
   if (parts[0] === 'a' && parts[1] && parts[2]) return renderApi(el, ctx, parts[1], parts[2], !parts[3] || parts[3] === 'code' ? 'endpoints' : parts[3]);
   if (parts[0] === 's' && parts[1]) return renderService(el, ctx, parts[1], parts[2] || 'apis');
   if (parts[0] === 'docs') return renderDocs(el, ctx, parts[1], parts[2] || 'all');
@@ -72,7 +72,7 @@ function makeCtx(server) {
     home: `#/s/${server.id}/apis`,
     apiUrl: (svc, slug, tab = 'endpoints') => `#/s/${server.id}/apis/a/${encodeURIComponent(svc)}/${encodeURIComponent(slug)}/${tab}`,
     docsUrl: (svc, slug = 'all') => `#/s/${server.id}/apis/docs/${encodeURIComponent(svc)}/${encodeURIComponent(slug)}`,
-    newUrl: (db, col) => `#/s/${server.id}/apis/new/${encodeURIComponent(db)}/${encodeURIComponent(col || '-')}`,
+    newUrl: (db, col, svc, group) => `#/s/${server.id}/apis/new/${encodeURIComponent(db)}/${encodeURIComponent(col || '-')}${svc ? `/${encodeURIComponent(svc)}${group ? `/${encodeURIComponent(group)}` : ''}` : ''}`,
     svcUrl: (svc, tab = 'apis') => `#/s/${server.id}/apis/s/${encodeURIComponent(svc)}/${tab}`,
     services: () => api(base),
     // Websites with their API folder (https://<site>/<folder>/…).
@@ -181,19 +181,41 @@ async function renameFolderDialog(ctx, site, folder, onDone) {
   }
 }
 
-// Websites → their API folder → groups → APIs. Then API servers not in a website yet, and the
-// collections that have no API.
-async function renderHome(el, ctx) {
+// The APIs page, in one clear hierarchy:  website → API folder → group → API.
+//   Tree on the left (where), a compact table on the right (what), a ⋯ menu on every row (open,
+//   test, docs, move, delete), and tick boxes for doing the same to several APIs at once.
+//   Tabs: APIs · API servers (the small services that answer, one or more per database) · Data.
+const PRIVATE = '~private';
+const ACCESS = {
+  open: ['Open to everyone', { list: 'public', get: 'public', count: 'public', create: 'public', update: 'public', delete: 'public' }],
+  managed: ['Anyone reads, a key to change', { list: 'public', get: 'public', count: 'public', create: 'key', update: 'key', delete: 'key' }],
+  website: ['Read-only for everyone', { list: 'public', get: 'public', count: 'public', create: 'off', update: 'off', delete: 'off' }],
+  private: ['A key for everything', { list: 'key', get: 'key', count: 'key', create: 'key', update: 'key', delete: 'key' }],
+  form: ['A form: anyone adds, nobody reads', { list: 'off', get: 'off', count: 'off', create: 'public', update: 'off', delete: 'off' }],
+};
+// Who may read (list / get / count) or change (create / update / delete): one word each.
+function whoCan(ops, list) {
+  const modes = [...new Set(list.map((o) => ops?.[o] || 'off'))];
+  if (modes.length > 1) return { word: 'mixed', cls: '', title: list.map((o) => `${o}: ${ops?.[o] || 'off'}`).join(', ') };
+  return { public: { word: 'Anyone', cls: 'ok' }, key: { word: 'Key', cls: 'accent' }, off: { word: 'Nobody', cls: '' } }[modes[0]];
+}
+const READS = ['list', 'get', 'count'];
+const WRITES = ['create', 'update', 'delete'];
+const homeState = { tab: 'apis', where: '', q: '', picked: new Set() };
+
+async function renderHome(el, ctx, route = {}) {
+  if (route.tab) homeState.tab = route.tab;
+  if (route.where !== undefined) homeState.where = route.where;
   el.innerHTML = `
     <div class="page-head">
-      <div><h1>APIs</h1><div class="sub">Let your websites and apps read and change your data, safely. Each website has an API folder; group APIs inside it (auth, blog, shop…).</div></div>
-      <div class="row"><button data-action="swagger">📖 API docs (Swagger)</button><button data-action="docs">⬇ Docs for AI (.txt)</button><a class="btn btn-primary" href="${ctx.home}/new">+ New API</a></div>
+      <div><h1>APIs</h1><div class="sub">Websites and apps use your MongoDB data through these addresses.</div></div>
+      <div class="row"><a class="btn btn-primary" href="${ctx.home}/new">+ New API</a><button class="btn-ghost" data-action="more" title="Docs">⋯</button></div>
     </div>
     <div id="apis-body">${loadingHtml()}</div>`;
   const body = el.querySelector('#apis-body');
-  let services = [];
-  let dbs = [];
-  let websites = [];
+  let services;
+  let dbs;
+  let websites;
   try {
     [services, dbs, websites] = await Promise.all([ctx.services(), ctx.databases(), ctx.websites()]);
     services = services.filter((s) => !s.broken);
@@ -201,104 +223,348 @@ async function renderHome(el, ctx) {
     body.innerHTML = errorHtml(err);
     return;
   }
-  const copies = services.filter((s) => s.copyOf);
   const live = services.filter((s) => !s.copyOf);
-  const colsByDb = Object.fromEntries(await Promise.all(dbs.map(async (d) => [d.name, (await ctx.collections(d.name)).filter((c) => !c.name.startsWith('system.'))])));
+  const copies = services.filter((s) => s.copyOf);
   const canEditDb = (name) => hasAll('databases') || dbs.find((d) => d.name === name)?.access === 'edit';
-  const state = (s) => (s.status === 'online' ? '' : ` <span class="badge bad" title="API server ${esc(s.name)}">${esc(s.status)}</span>`);
-  const apiRow = (a, svc, showState = true) => `<div class="api-row">
-      <div class="grow"><a href="${ctx.apiUrl(svc.name, a.slug)}"><b>${esc(a.title)}</b></a> <span class="mono small">${esc(svc.paths?.[a.slug] || `/api/${a.slug}`)}</span>${showState ? state(svc) : ''}
-        <div class="small muted">${esc(summary(a))} · data: ${esc(svc.database)} → ${esc(a.collection)} · server ${esc(svc.name)}</div></div>
-      <div class="row" style="gap:6px"><a class="btn btn-sm btn-primary" href="${ctx.apiUrl(svc.name, a.slug)}">Test</a><a class="btn btn-sm" href="${ctx.docsUrl(svc.name, a.slug)}">📖 Swagger</a><a class="btn btn-sm" href="${ctx.apiUrl(svc.name, a.slug, 'setup')}" title="Settings">⚙</a></div>
-    </div>`;
+  const reload = () => renderHome(el, ctx);
 
-  // Websites with an API folder.
-  const bySite = new Map();
-  for (const s of live.filter((x) => x.site)) {
-    if (!bySite.has(s.site)) bySite.set(s.site, []);
-    bySite.get(s.site).push(s);
-  }
-  const siteCard = ([site, svcs]) => {
+  // Every API once, with where it lives.
+  const all = live.flatMap((svc) =>
+    svc.apis.map((a) => ({
+      ...a,
+      svc,
+      key: `${svc.name}/${a.slug}`,
+      where: svc.site || PRIVATE,
+      groupKey: slugify(a.group || ''),
+      path: svc.paths?.[a.slug] || `/api/${a.slug}`,
+      canEdit: canEditDb(svc.database) && !svc.needsUpgrade,
+    })),
+  );
+  const byKey = new Map(all.map((a) => [a.key, a]));
+  for (const k of [...homeState.picked]) if (!byKey.has(k)) homeState.picked.delete(k);
+
+  // The tree: websites (with their API folder) and their groups, then private APIs.
+  const places = [];
+  for (const site of [...new Set(all.filter((a) => a.where !== PRIVATE).map((a) => a.where))].sort()) {
+    const apis = all.filter((a) => a.where === site);
     const w = websites.find((x) => x.name === site);
-    const folder = svcs[0].folder;
-    const groups = new Map();
-    for (const s of svcs) {
-      for (const a of s.apis) {
-        const g = slugify(a.group || '');
-        if (!groups.has(g)) groups.set(g, []);
-        groups.get(g).push(apiRow(a, s));
+    places.push({ id: site, label: site, folder: apis[0].svc.folder, w, apis, groups: [...new Set(apis.map((a) => a.groupKey))].sort((x, y) => (x === '' ? -1 : y === '' ? 1 : x.localeCompare(y))) });
+  }
+  const priv = all.filter((a) => a.where === PRIVATE);
+  if (priv.length) places.push({ id: PRIVATE, label: 'Private (no website)', apis: priv, groups: [...new Set(priv.map((a) => a.groupKey))].sort() });
+
+  // What needs attention, in one place.
+  const notices = [];
+  for (const c of copies) notices.push({ cls: 'warn', text: `<b>${esc(c.name)}</b> is an unused copy of <b>${esc(c.copyOf)}</b> (a restored backup).`, acts: hasAll('databases') ? [['deleteCopy', 'Delete copy', c.name, 'btn-danger'], ['independent', 'Make it separate', c.name]] : [] });
+  for (const s of live.filter((x) => x.status !== 'online')) notices.push({ cls: 'bad', text: `API server <b>${esc(s.name)}</b> is ${esc(s.status)}: its ${s.apis.length} API(s) do not answer.`, acts: [['diagnoseSvc', 'Diagnose and fix', s.name, 'btn-primary']] });
+  for (const s of live.filter((x) => x.needsUpgrade)) notices.push({ cls: 'warn', text: `<b>${esc(s.name)}</b> runs an older API engine.`, acts: [['upgrade', 'Update engine', s.name, 'btn-primary']] });
+  const risky = all.filter((a) => a.ops?.delete === 'public' && /user|admin|account|auth|login|member|password/i.test(`${a.slug} ${a.collection} ${a.group}`));
+  if (risky.length) notices.push({ cls: 'warn', text: `Anyone on the internet can change and delete ${risky.map((a) => `<b>${esc(a.title)}</b>`).join(', ')}. Fine while you build; require a key before real people sign up.`, acts: [['pickRisky', 'Select them', '']] });
+
+  const tabs = [
+    ['apis', `APIs <span class="muted">${all.length}</span>`],
+    ['servers', `API servers <span class="muted">${live.length}</span>`],
+    ['data', 'Collections'],
+  ];
+  body.innerHTML = `
+    ${notices.length ? `<div class="api-notices">${notices.map((n) => `<div class="api-notice ${n.cls}"><span class="grow">${n.text}</span>${n.acts.map(([act, label, svc, cls]) => `<button class="btn-sm ${cls || ''}" data-action="${act}" data-svc="${esc(svc)}">${label}</button>`).join('')}</div>`).join('')}</div>` : ''}
+    <div class="tabs">${tabs.map(([id, label]) => `<button class="${homeState.tab === id ? 'active' : ''}" data-action="tab" data-tab="${id}">${label}</button>`).join('')}</div>
+    <div id="home-tab"></div>`;
+  const tabEl = body.querySelector('#home-tab');
+  tabEl.addEventListener('change', (e) => {
+    const k = e.target.dataset.pick;
+    if (!k) return;
+    if (e.target.checked) homeState.picked.add(k);
+    else homeState.picked.delete(k);
+    drawApis();
+  });
+
+  // ---------------- APIs: tree + table ----------------
+  function drawApis() {
+    if (!all.length) {
+      tabEl.innerHTML = `<div class="card api-empty"><h2>No APIs yet</h2><p>An API lets a website or app use one collection of your MongoDB data, at an address like <span class="mono">http://shop.com/data-k3x9/blog/posts</span>.</p><a class="btn btn-primary" href="${ctx.home}/new">+ New API</a></div>`;
+      return;
+    }
+    const [site, group] = homeState.where.split('|');
+    const place = places.find((p) => p.id === site);
+    const inView = all.filter((a) => (!place || a.where === place.id) && (group === undefined || a.groupKey === group));
+    const q = homeState.q.trim().toLowerCase();
+    const shown = q ? inView.filter((a) => `${a.title} ${a.slug} ${a.path} ${a.collection} ${a.svc.database} ${a.group}`.toLowerCase().includes(q)) : inView;
+    const count = (list) => `<span class="tree-n">${list.length}</span>`;
+    const tree = `<nav class="api-tree">
+        <a href="#" data-action="go" data-where="" class="${!homeState.where ? 'on' : ''}">All APIs ${count(all)}</a>
+        ${places
+          .map(
+            (p) => `<a href="#" data-action="go" data-where="${esc(p.id)}" class="tree-site ${homeState.where === p.id ? 'on' : ''}" title="${esc(p.label)}">${p.id === PRIVATE ? '🔒' : '🌐'} <span class="tree-label">${esc(p.id === PRIVATE ? p.label : p.label.replace(/\.\d+-\d+-\d+-\d+\.sslip\.io$/, ''))}</span>${count(p.apis)}</a>
+            ${p.groups.map((g) => `<a href="#" data-action="go" data-where="${esc(`${p.id}|${g}`)}" class="tree-group ${homeState.where === `${p.id}|${g}` ? 'on' : ''}">📁 <span class="tree-label">${g ? esc(g) : '<i class="muted">no group</i>'}</span>${count(p.apis.filter((a) => a.groupKey === g))}</a>`).join('')}`,
+          )
+          .join('')}
+      </nav>
+      <select class="api-tree-select" data-action-change="go"><option value="">All APIs (${all.length})</option>${places.map((p) => `<option value="${esc(p.id)}" ${homeState.where === p.id ? 'selected' : ''}>${esc(p.label)} (${p.apis.length})</option>${p.groups.map((g) => `<option value="${esc(`${p.id}|${g}`)}" ${homeState.where === `${p.id}|${g}` ? 'selected' : ''}>&nbsp;&nbsp;└ ${esc(g || 'no group')} (${p.apis.filter((a) => a.groupKey === g).length})</option>`).join('')}`).join('')}</select>`;
+
+    // Heading of what is shown: where it is, its address, and what can be done there.
+    let head = '<h2>All APIs</h2>';
+    let headActs = '';
+    if (place && place.id !== PRIVATE) {
+      const base = `${place.w?.ssl ? 'https' : 'http'}://${place.id}/${place.folder}/${group ? `${group}/` : ''}`;
+      head = `<div class="crumbs"><a href="#" data-action="go" data-where="">All</a> › <a href="#" data-action="go" data-where="${esc(place.id)}">${esc(place.id)}</a>${group !== undefined ? ` › ${esc(group || 'no group')}` : ''}</div>
+        <div class="mono small">${esc(base)}…${place.w ? '' : ' <span class="badge bad">website missing</span>'}${place.w?.testMode ? ' <span class="badge warn" title="The internet sees Coming soon">test mode</span>' : ''}</div>`;
+      const svc = place.apis[0].svc;
+      headActs = `<a class="btn btn-sm btn-primary" href="${ctx.newUrl(svc.database, '', svc.name, group || '')}">+ New API here</a>${hasAll('databases') && group === undefined ? `<button class="btn-sm" data-action="renameFolder" data-site="${esc(place.id)}" data-folder="${esc(place.folder)}">Rename folder</button>` : ''}${group ? `<button class="btn-sm" data-action="renameGroup" data-site="${esc(place.id)}" data-group="${esc(group)}">Rename group</button>` : ''}`;
+    } else if (place) {
+      head = `<div class="crumbs"><a href="#" data-action="go" data-where="">All</a> › Private${group ? ` › ${esc(group)}` : ''}</div><div class="small muted">Only this server can call these. Put their API server in a website to give them an address.</div>`;
+      const svcs = [...new Set(place.apis.map((a) => a.svc.name))];
+      headActs = svcs.map((n) => (canEditDb(live.find((s) => s.name === n).database) ? `<button class="btn-sm btn-primary" data-action="mount" data-svc="${esc(n)}">Put ${esc(n)} in a website</button>` : '')).join('');
+    }
+
+    // Rows, under a small heading per website / group when several are shown.
+    const sections = new Map();
+    for (const a of shown) {
+      const k = `${a.where}|${a.groupKey}`;
+      if (!sections.has(k)) sections.set(k, []);
+      sections.get(k).push(a);
+    }
+    const rank = (k) => (k.startsWith(`${PRIVATE}|`) ? `~${k}` : k);
+    const order = [...sections.keys()].sort((x, y) => (rank(x) < rank(y) ? -1 : rank(x) > rank(y) ? 1 : 0));
+    const rowHtml = (a) => {
+      const r = whoCan(a.ops, READS);
+      const w = whoCan(a.ops, WRITES);
+      return `<tr class="${homeState.picked.has(a.key) ? 'picked' : ''}">
+        <td class="pick">${a.canEdit ? `<input type="checkbox" data-pick="${esc(a.key)}" ${homeState.picked.has(a.key) ? 'checked' : ''} aria-label="Select ${esc(a.title)}">` : ''}</td>
+        <td><a href="${ctx.apiUrl(a.svc.name, a.slug)}" class="api-name">${esc(a.title)}</a>${a.svc.status === 'online' ? '' : ' <span class="badge bad">not answering</span>'}<div class="mono small muted">${esc(a.path)}</div><div class="show-narrow small">Read <span class="badge ${r.cls}">${r.word}</span> Change <span class="badge ${w.cls === 'ok' ? 'warn' : w.cls}">${w.word}</span></div></td>
+        <td class="hide-narrow"><span class="badge ${r.cls}" title="${esc(r.title || 'See the list and single items')}">${r.word}</span></td>
+        <td class="hide-narrow"><span class="badge ${w.cls === 'ok' ? 'warn' : w.cls}" title="${esc(w.title || 'Add, change and delete')}">${w.word}</span></td>
+        <td class="small muted hide-narrow" title="Database → collection">${esc(a.svc.database)} → ${esc(a.collection)}</td>
+        <td class="actions"><a class="btn btn-sm hide-narrow" href="${ctx.apiUrl(a.svc.name, a.slug, 'play')}">Open</a><button class="btn-sm btn-ghost" data-action="rowMenu" data-key="${esc(a.key)}" aria-label="More for ${esc(a.title)}">⋯</button></td></tr>`;
+    };
+    const sectionHead = (k) => {
+      const [s, g] = k.split('|');
+      if (group !== undefined) return '';
+      const p = places.find((x) => x.id === s);
+      const label = place ? `📁 ${g || 'no group'}` : `${s === PRIVATE ? '🔒 Private' : `🌐 ${s}`}${g ? ` / ${g}` : ''}`;
+      return `<tr class="sec"><td colspan="6"><a href="#" data-action="go" data-where="${esc(g === undefined ? s : `${s}|${g}`)}">${esc(label)}</a> <span class="mono small muted">${p?.folder ? `/${esc(p.folder)}/${g ? `${esc(g)}/` : ''}` : ''}</span></td></tr>`;
+    };
+    const picked = [...homeState.picked].map((k) => byKey.get(k)).filter(Boolean);
+    tabEl.innerHTML = `<div class="api-layout">
+        <div class="api-side">${tree}</div>
+        <div class="api-main card flush">
+          <div class="api-main-head"><div class="grow">${head}</div><div class="row">${headActs}</div></div>
+          <div class="api-toolbar row">
+            <input type="search" id="api-q" placeholder="Search name, address or collection" value="${esc(homeState.q)}">
+            <span class="grow"></span>
+            ${picked.length ? `<span class="small"><b>${picked.length} selected</b></span><button class="btn-sm" data-action="bulkAccess">Who can use them</button><button class="btn-sm" data-action="bulkGroup">Move to group</button><button class="btn-sm btn-danger" data-action="bulkDelete">Delete</button><button class="btn-sm btn-ghost" data-action="clearPick">Clear</button>` : '<span class="small muted">Tick APIs to change several at once.</span>'}
+          </div>
+          ${
+            shown.length
+              ? `<div class="table-wrap"><table class="api-table"><thead><tr><th class="pick">${shown.some((a) => a.canEdit) ? '<input type="checkbox" data-action="pickAll" aria-label="Select all shown">' : ''}</th><th>API</th><th class="hide-narrow" title="See the list and single items">Read</th><th class="hide-narrow" title="Add, change and delete">Change</th><th class="hide-narrow">Data</th><th></th></tr></thead>
+                <tbody>${order.map((k) => sectionHead(k) + sections.get(k).map(rowHtml).join('')).join('')}</tbody></table></div>`
+              : `<div class="empty">${q ? 'Nothing matches.' : 'No APIs here.'}</div>`
+          }
+        </div>
+      </div>`;
+    const qEl = tabEl.querySelector('#api-q');
+    qEl.addEventListener('input', () => {
+      homeState.q = qEl.value;
+      clearTimeout(qEl._t);
+      qEl._t = setTimeout(() => {
+        drawApis();
+        const again = tabEl.querySelector('#api-q');
+        again.focus();
+        again.setSelectionRange(again.value.length, again.value.length);
+      }, 200);
+    });
+    tabEl.querySelector('.api-tree-select').addEventListener('change', (e) => go(e.target.value));
+    const allBox = tabEl.querySelector('[data-action=pickAll]');
+    if (allBox) {
+      const editable = shown.filter((a) => a.canEdit);
+      allBox.checked = editable.length > 0 && editable.every((a) => homeState.picked.has(a.key));
+      allBox.addEventListener('change', () => {
+        for (const a of editable) allBox.checked ? homeState.picked.add(a.key) : homeState.picked.delete(a.key);
+        drawApis();
+      });
+    }
+  }
+
+  // ---------------- API servers ----------------
+  function drawServers() {
+    const row = (s) => `<tr>
+        <td><a href="${ctx.svcUrl(s.name, 'settings')}"><b>${esc(s.name)}</b></a>${s.copyOf ? ` <span class="badge warn">copy of ${esc(s.copyOf)}</span>` : ''}<div class="small muted">database ${esc(s.database)}${s.port ? ` · port ${s.port}` : ''}</div></td>
+        <td class="small">${s.site ? `🌐 ${esc(s.site)} <span class="mono">/${esc(s.folder)}/</span>` : s.domain ? `<span class="mono">${esc(s.domain)}</span>` : '<span class="muted">private</span>'}</td>
+        <td>${s.status === 'online' ? '<span class="badge ok">online</span>' : `<span class="badge bad">${esc(s.status)}</span>`}</td>
+        <td class="small">${s.apis.length} API${s.apis.length === 1 ? '' : 's'} · ${s.keys || 0} key${s.keys === 1 ? '' : 's'}</td>
+        <td class="actions"><a class="btn btn-sm" href="${ctx.svcUrl(s.name, s.copyOf ? 'settings' : 'apis')}">Open</a><button class="btn-sm btn-ghost" data-action="svcMenu" data-svc="${esc(s.name)}" aria-label="More">⋯</button></td></tr>`;
+    tabEl.innerHTML = `<div class="card flush"><div class="api-main-head"><div class="grow small muted">An API server is the small program that answers a database's APIs. Usually one per database; it lives in a website's API folder. Keys belong to an API server.</div></div>
+      ${services.length ? `<div class="table-wrap"><table><thead><tr><th>API server</th><th>Address</th><th>State</th><th>Has</th><th></th></tr></thead><tbody>${[...live, ...copies].map(row).join('')}</tbody></table></div>` : '<div class="empty">No API servers yet: the first New API sets one up.</div>'}</div>`;
+  }
+
+  // ---------------- Collections ----------------
+  async function drawData() {
+    tabEl.innerHTML = `<div class="card">${loadingHtml()}</div>`;
+    const cols = Object.fromEntries(await Promise.all(dbs.map(async (d) => [d.name, (await ctx.collections(d.name)).filter((c) => !c.name.startsWith('system.'))])));
+    if (homeState.tab !== 'data') return;
+    tabEl.innerHTML = dbs.length
+      ? dbs
+          .map((d) => {
+            const list = cols[d.name] || [];
+            return `<div class="card flush" style="margin-bottom:12px"><div class="api-main-head"><div class="grow"><b>⛁ ${esc(d.name)}</b> <span class="small muted">${list.length} collection${list.length === 1 ? '' : 's'}</span></div><a class="btn btn-sm" href="#/s/${ctx.server.id}/databases/mongo">Open in Databases</a></div>
+            ${list.length ? `<div class="table-wrap"><table><tbody>${list
+              .map((c) => {
+                const used = all.filter((a) => a.svc.database === d.name && a.collection === c.name);
+                return `<tr><td class="mono">${esc(c.name)}</td><td class="small">${used.length ? used.map((a) => `<a href="${ctx.apiUrl(a.svc.name, a.slug)}">${esc(a.path)}</a>`).join(', ') : '<span class="muted">no API</span>'}</td>
+                  <td class="actions">${canEditDb(d.name) ? `<a class="btn btn-sm ${used.length ? '' : 'btn-primary'}" href="${ctx.newUrl(d.name, c.name)}">+ API</a>` : ''}</td></tr>`;
+              })
+              .join('')}</tbody></table></div>` : '<div class="empty">No collections yet.</div>'}</div>`;
+          })
+          .join('')
+      : `<div class="card api-empty"><h2>No MongoDB database yet</h2><p>Create one in <a href="#/s/${ctx.server.id}/databases">Databases</a>, then make an API for it.</p></div>`;
+  }
+
+  function draw() {
+    body.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === homeState.tab));
+    if (homeState.tab === 'servers') drawServers();
+    else if (homeState.tab === 'data') drawData();
+    else drawApis();
+  }
+  function go(where) {
+    homeState.where = where || '';
+    homeState.tab = 'apis';
+    draw();
+  }
+
+  // Full settings of the APIs of an API server (to save one with a change).
+  const infoCache = new Map();
+  const infoOf = async (svc) => {
+    if (!infoCache.has(svc)) infoCache.set(svc, await ctx.info(svc));
+    return infoCache.get(svc);
+  };
+  async function saveApi(a, change) {
+    const info = await infoOf(a.svc.name);
+    const full = info.apis[a.slug];
+    await api(`${ctx.base}/${encodeURIComponent(a.svc.name)}/resources/${encodeURIComponent(a.slug)}`, { method: 'PUT', body: { ...full, slug: a.slug, ...change } });
+  }
+  // Do something to several APIs; says what worked and what did not.
+  async function each(list, what, fn) {
+    const failed = [];
+    for (const a of list) {
+      try {
+        await fn(a);
+      } catch (err) {
+        failed.push(`${a.title}: ${err.message}`);
       }
     }
-    const keys = [...groups.keys()].sort((x, y) => (x === '' ? -1 : y === '' ? 1 : x.localeCompare(y)));
-    return `<div class="card flush api-db">
-      <div class="card-head"><div><h2 style="margin:0">🌐 ${esc(site)} <span class="mono api-folder">/${esc(folder)}/</span></h2>
-        <div class="small muted">${w ? `${w.ssl ? 'https' : 'http'}://${esc(site)}/${esc(folder)}/…` : '<span style="color:var(--bad)">This website does not exist any more.</span>'}${w?.testMode ? ' · <span class="badge warn">test mode: the internet sees "Coming soon"</span>' : ''} · data from ${svcs.map((s) => `<a href="${ctx.svcUrl(s.name, 'settings')}">${esc(s.database)}</a>${state(s)}`).join(', ')}</div></div>
-        <div class="row">${hasAll('databases') ? `<button class="btn-sm" data-action="renameFolder" data-site="${esc(site)}" data-folder="${esc(folder)}">Rename folder</button>` : ''}<a class="btn btn-sm btn-primary" href="${ctx.home}/new">+ New API</a></div></div>
-      ${keys
-        .map((g) => `<div class="api-col-block"><div class="row api-col-head"><b class="mono grow">📁 /${esc(folder)}/${g ? `${esc(g)}/` : ''}</b><span class="small muted">${g ? `group ${esc(g)}` : 'no group'}</span></div>${groups.get(g).join('')}</div>`)
-        .join('') || '<div class="api-col-block small muted">No APIs in this folder yet.</div>'}
-    </div>`;
-  };
+    if (failed.length) modal({ title: `${list.length - failed.length} of ${list.length} ${what}`, body: `<ul>${failed.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>`, actions: [{ label: 'OK' }] });
+    else toast(`${list.length} API${list.length === 1 ? '' : 's'} ${what}.`, 'success');
+    homeState.picked.clear();
+    reload();
+  }
+  async function deleteApis(list) {
+    const names = list.map((a) => `• ${a.title}  (${a.path})`).join('\n');
+    if (!(await confirmDialog(`Delete ${list.length === 1 ? 'this API' : `these ${list.length} APIs`}?\n\n${names}\n\nWebsites and apps that use ${list.length === 1 ? 'its address' : 'these addresses'} get "not found". The data in the collections is NOT deleted, and keys keep working for the other APIs.`, { title: 'Delete APIs', danger: true, confirmLabel: list.length === 1 ? 'Delete API' : `Delete ${list.length} APIs` }))) return;
+    await each(list, 'deleted', (a) => api(`${ctx.base}/${encodeURIComponent(a.svc.name)}/resources/${encodeURIComponent(a.slug)}`, { method: 'DELETE' }));
+  }
+  async function accessDialog(list) {
+    const box = document.createElement('div');
+    box.innerHTML = `<p class="small muted" style="margin-top:0">For ${list.length === 1 ? `<b>${esc(list[0].title)}</b>` : `${list.length} APIs`}. Keys are made in an API server's Keys tab.</p>
+      ${Object.entries(ACCESS)
+        .map(([id, [label, ops]], i) => `<label class="check" style="margin:8px 0"><input type="radio" name="tpl" value="${id}" ${i === 0 && list.length > 1 ? 'checked' : list.length === 1 && JSON.stringify(ops) === JSON.stringify(Object.fromEntries(Object.keys(ops).map((o) => [o, list[0].ops?.[o] || 'off']))) ? 'checked' : ''}> <b>${esc(label)}</b> <span class="small muted">read: ${whoCan(ops, READS).word.toLowerCase()} · change: ${whoCan(ops, WRITES).word.toLowerCase()}</span></label>`)
+        .join('')}
+      <p class="small muted">For one action at a time (only delete with a key, for example), open the API → Setup.</p>`;
+    modal({
+      title: 'Who can use them',
+      body: box,
+      actions: [
+        { label: 'Cancel' },
+        {
+          label: 'Apply',
+          className: 'btn-primary',
+          onClick: async () => {
+            const id = box.querySelector('input[name=tpl]:checked')?.value;
+            if (!id) throw new Error('Pick one');
+            await each(list, 'changed', (a) => saveApi(a, { ops: ACCESS[id][1] }));
+          },
+        },
+      ],
+    });
+  }
+  async function groupDialog(list, current = '') {
+    const groups = [...new Set(all.map((a) => a.group).filter(Boolean))];
+    const r = await formDialog({
+      title: list.length === 1 ? `Move ${list[0].title} to a group` : `Move ${list.length} APIs to a group`,
+      intro: 'In a website, the group is a sub-folder of the address (…/<b>group</b>/api-name). Apps that use the old address must be updated.',
+      fields: [{ name: 'group', label: 'Group (empty: no group)', value: current, placeholder: groups.slice(0, 4).join(', ') || 'auth, blog, shop…' }],
+      submitLabel: 'Move',
+    });
+    if (r) await each(list, 'moved', (a) => saveApi(a, { group: r.group.trim() }));
+  }
 
-  // API servers that are not in a website (old style own address, or private).
-  const loose = live.filter((s) => !s.site && (s.apis.length || s.status !== 'online'));
-  const looseCard = (s) => `<div class="card flush api-db">
-      <div class="card-head"><div><h2 style="margin:0">⛁ ${esc(s.database)} <span class="small muted">API server <a href="${ctx.svcUrl(s.name, 'settings')}">${esc(s.name)}</a></span>${state(s)}</h2>
-        <div class="small muted">${s.domain ? `Own address <span class="mono">${esc(s.domain)}</span>` : 'Private: only this server can call it.'} Put it in a website's API folder to give it an address there.</div></div>
-        <div class="row">${canEditDb(s.database) && !s.needsUpgrade ? `<button class="btn-sm btn-primary" data-action="mount" data-svc="${esc(s.name)}">Put in a website</button>` : ''}</div></div>
-      ${s.apis.map((a) => apiRow(a, s, false)).join('') || '<div class="api-col-block small muted">No APIs yet.</div>'}
-    </div>`;
-
-  // Collections per database, with how many APIs use each.
-  const dataCard = (d) => {
-    const svcs = live.filter((s) => s.database === d.name);
-    const cols = colsByDb[d.name] || [];
-    const used = (c) => svcs.reduce((n, s) => n + s.apis.filter((a) => a.collection === c).length, 0);
-    return `<div class="api-data-row"><b>⛁ ${esc(d.name)}</b><div class="row" style="gap:6px;flex-wrap:wrap">${cols
-      .map((c) => {
-        const n = used(c.name);
-        return canEditDb(d.name)
-          ? `<a class="btn btn-sm" href="${ctx.newUrl(d.name, c.name)}" title="Make an API for ${esc(c.name)}">▤ ${esc(c.name)} <span class="muted">${n ? `${n} API${n === 1 ? '' : 's'} · ` : ''}+ API</span></a>`
-          : `<span class="badge">${esc(c.name)}${n ? ` · ${n}` : ''}</span>`;
-      })
-      .join('') || '<span class="small muted">No collections yet.</span>'}</div></div>`;
-  };
-
-  body.innerHTML = `
-    ${live.filter((s) => s.needsUpgrade).map(upgradeNotice).join('')}
-    ${copies
-      .map(
-        (c) => `<div class="notice warn" style="margin-bottom:12px"><b>${esc(c.name)}</b> is a copy of the API server <b>${esc(c.copyOf)}</b> (for example a backup restored as a copy). It is not used, and new APIs never go into it.
-          <div class="row" style="margin-top:8px">${hasAll('databases') ? `<button class="btn-sm btn-danger" data-action="deleteCopy" data-svc="${esc(c.name)}">Delete this copy</button><button class="btn-sm" data-action="independent" data-svc="${esc(c.name)}">Make it a separate API server</button>` : ''}</div></div>`,
-      )
-      .join('')}
-    ${[...bySite.entries()].map(siteCard).join('')}
-    ${loose.length ? `<h3 style="margin:18px 0 8px">Not in a website yet</h3>${loose.map(looseCard).join('')}` : ''}
-    ${
-      !live.length && !copies.length
-        ? `<div class="card api-empty"><h2>No APIs yet</h2><p>An API lets a website or app use a collection of your MongoDB data. It lives in the website's API folder, for example <span class="mono">https://shop.com/data-k3x9/blog/posts</span>.</p><a class="btn btn-primary" href="${ctx.home}/new">+ New API</a></div>`
-        : ''
-    }
-    ${
-      dbs.length
-        ? `<div class="card" style="margin-top:14px"><h3 style="margin-top:0">Your data</h3><p class="small muted" style="margin-top:0">Click a collection to make an API for it.</p>${dbs.map(dataCard).join('')}</div>`
-        : `<div class="card api-empty"><h2>No MongoDB database yet</h2><p>Create a database in <a href="#/s/${ctx.server.id}/databases">Databases</a>, then come back to make an API for it.</p></div>`
-    }`;
-  const reload = () => renderHome(el, ctx);
   onAction(el, {
-    upgrade: ({ svc }) => upgrade(ctx, svc, reload),
-    docs: () => docsDialog(ctx, live),
-    swagger: () => {
-      const sv = live.find((x) => x.apis.length);
-      if (!sv) return toast('Make an API first.', 'error');
-      location.hash = ctx.docsUrl(sv.name);
+    tab: ({ tab }) => {
+      homeState.tab = tab;
+      draw();
     },
+    go: ({ where }) => go(where),
+    more: (_d, btn) =>
+      popMenu(btn, [
+        { label: '📖 API docs (Swagger)', onClick: () => (live.some((s) => s.apis.length) ? (location.hash = ctx.docsUrl(live.find((s) => s.apis.length).name)) : toast('Make an API first.', 'error')) },
+        { label: '⬇ Docs for AI (.txt)', onClick: () => docsDialog(ctx, live) },
+      ]),
+    rowMenu: ({ key }, btn) => {
+      const a = byKey.get(key);
+      const url = `${a.where === PRIVATE ? '' : `${websites.find((w) => w.name === a.where)?.ssl ? 'https' : 'http'}://${a.where}`}${a.path}`;
+      popMenu(btn, [
+        { head: `${a.title} · ${a.svc.database} → ${a.collection}` },
+        { label: 'Open', href: ctx.apiUrl(a.svc.name, a.slug) },
+        { label: 'Try it (items)', href: ctx.apiUrl(a.svc.name, a.slug, 'play') },
+        { label: '📖 Swagger docs', href: ctx.docsUrl(a.svc.name, a.slug) },
+        a.where !== PRIVATE && { label: '⧉ Copy address', onClick: () => (copy(url), toast('Address copied.', 'success')) },
+        'divider',
+        { label: 'Who can use it…', disabled: !a.canEdit, onClick: () => accessDialog([a]) },
+        { label: 'Move to a group…', disabled: !a.canEdit, onClick: () => groupDialog([a], a.group || '') },
+        live.some((s) => s !== a.svc && s.database === a.svc.database) && { label: 'Move to another website…', href: ctx.apiUrl(a.svc.name, a.slug, 'setup'), title: 'In its Setup: Move to another API server' },
+        { label: 'Settings', href: ctx.apiUrl(a.svc.name, a.slug, 'setup') },
+        { label: 'Keys', href: ctx.apiUrl(a.svc.name, a.slug, 'keys') },
+        'divider',
+        { label: 'Delete API…', danger: true, disabled: !a.canEdit, title: a.canEdit ? '' : 'You may only look at this database', onClick: () => deleteApis([a]) },
+      ]);
+    },
+    svcMenu: ({ svc }, btn) => {
+      const s = services.find((x) => x.name === svc);
+      const can = canEditDb(s.database);
+      popMenu(btn, [
+        { head: `${s.name} · ${s.database}` },
+        { label: 'APIs and keys', href: ctx.svcUrl(s.name, 'apis') },
+        { label: 'Settings and address', href: ctx.svcUrl(s.name, 'settings') },
+        { label: '🩺 Diagnose', onClick: () => diagnose(ctx, s.name, null, reload) },
+        !s.site && !s.copyOf && { label: 'Put in a website…', disabled: !can, onClick: () => mountDialog(ctx, s.name, reload) },
+        { label: 'Restart', disabled: !can || Boolean(s.copyOf), onClick: () => run(null, () => api(`${ctx.base}/${encodeURIComponent(s.name)}/restart`, { method: 'POST' }), 'Restarted').then(reload) },
+        'divider',
+        s.copyOf
+          ? { label: 'Delete this copy…', danger: true, disabled: !hasAll('databases'), onClick: () => deleteCopy(s.name) }
+          : { label: 'Delete API server…', danger: true, disabled: !can, href: ctx.svcUrl(s.name, 'settings'), title: 'In its settings: you can move its APIs to another API server first' },
+      ]);
+    },
+    pickRisky: () => {
+      for (const a of risky) if (a.canEdit) homeState.picked.add(a.key);
+      homeState.where = '';
+      homeState.tab = 'apis';
+      draw();
+    },
+    clearPick: () => {
+      homeState.picked.clear();
+      drawApis();
+    },
+    bulkDelete: () => deleteApis([...homeState.picked].map((k) => byKey.get(k))),
+    bulkAccess: () => accessDialog([...homeState.picked].map((k) => byKey.get(k))),
+    bulkGroup: () => groupDialog([...homeState.picked].map((k) => byKey.get(k))),
+    renameGroup: async ({ site, group }) => {
+      const list = all.filter((x) => x.where === site && x.groupKey === group && x.canEdit);
+      await groupDialog(list, list[0]?.group || group);
+    },
+    upgrade: ({ svc }) => upgrade(ctx, svc, reload),
+    diagnoseSvc: ({ svc }) => diagnose(ctx, svc, null, reload),
     mount: ({ svc }) => mountDialog(ctx, svc, reload),
     renameFolder: ({ site, folder }) => renameFolderDialog(ctx, site, folder, reload),
-    deleteCopy: async ({ svc }) => {
-      if (!(await confirmDialog(`Delete the copy ${svc}? Its folder /var/www/${svc} is removed. The API server it was copied from and all data in the database stay as they are.`, { danger: true, confirmLabel: 'Delete copy' }))) return;
-      if (await run(null, () => api(`${ctx.base}/${encodeURIComponent(svc)}`, { method: 'DELETE' }), 'Copy deleted')) reload();
-    },
+    deleteCopy: ({ svc }) => deleteCopy(svc),
     independent: async ({ svc }) => {
       const r = await run(null, () => api(`${ctx.base}/${encodeURIComponent(svc)}/move-port`, { method: 'POST' }));
       if (r) {
@@ -307,6 +573,11 @@ async function renderHome(el, ctx) {
       }
     },
   });
+  async function deleteCopy(svc) {
+    if (!(await confirmDialog(`Delete the copy ${svc}? Its folder /var/www/${svc} is removed. The API server it was copied from and all data in the database stay as they are.`, { danger: true, confirmLabel: 'Delete copy' }))) return;
+    if (await run(null, () => api(`${ctx.base}/${encodeURIComponent(svc)}`, { method: 'DELETE' }), 'Copy deleted')) reload();
+  }
+  draw();
 }
 
 // ======================= Swagger docs =======================
@@ -455,7 +726,7 @@ async function renderNew(el, ctx, pre) {
         <h3>Name and address</h3>
         <div class="form-grid">
           <label class="field"><span>Name</span><input name="title" placeholder="Products"></label>
-          <label class="field"><span>Group (sub-folder, optional)</span><input name="group" placeholder="auth, blog, shop…" list="new-groups"><datalist id="new-groups">${[...new Set(services.flatMap((s) => s.apis.map((a) => a.group)).filter(Boolean))].map((g) => `<option value="${esc(g)}">`).join('')}</datalist>
+          <label class="field"><span>Group (sub-folder, optional)</span><input name="group" value="${esc(pre.group || '')}" placeholder="auth, blog, shop…" list="new-groups"><datalist id="new-groups">${[...new Set(services.flatMap((s) => s.apis.map((a) => a.group)).filter(Boolean))].map((g) => `<option value="${esc(g)}">`).join('')}</datalist>
             <small>APIs of one group share a sub-folder, e.g. …/auth/login and …/auth/register.</small></label>
           <label class="field"><span>Address name</span><input name="slug" class="mono" placeholder="products"></label>
         </div>

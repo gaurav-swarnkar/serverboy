@@ -329,3 +329,63 @@ export function hasAll(kind) {
   const u = session.user;
   return Boolean(u) && (u.isOwner || !Array.isArray(u.scope?.[kind]));
 }
+
+// A small popup menu next to a button: items [{ label, onClick, href, danger, disabled, title }] or
+// 'divider' / { head: 'text' }. Closes on a click outside, Esc, scrolling or choosing an item.
+export function popMenu(anchor, items) {
+  document.querySelectorAll('.pop-menu').forEach((m) => m._close?.());
+  const m = document.createElement('div');
+  m.className = 'menu pop-menu';
+  m.setAttribute('role', 'menu');
+  for (const it of items.filter(Boolean)) {
+    if (it === 'divider') {
+      m.append(document.createElement('hr'));
+      continue;
+    }
+    if (it.head) {
+      const h = document.createElement('div');
+      h.className = 'menu-head';
+      h.textContent = it.head;
+      m.append(h);
+      continue;
+    }
+    const a = document.createElement('a');
+    a.href = it.href || '#';
+    a.textContent = it.label;
+    a.setAttribute('role', 'menuitem');
+    if (it.title) a.title = it.title;
+    if (it.danger) a.classList.add('danger');
+    if (it.disabled) a.classList.add('disabled');
+    a.onclick = (e) => {
+      if (it.disabled) return e.preventDefault();
+      if (!it.href) e.preventDefault();
+      close();
+      it.onClick?.();
+    };
+    m.append(a);
+  }
+  document.body.append(m);
+  const r = anchor.getBoundingClientRect();
+  const w = m.offsetWidth;
+  const h = m.offsetHeight;
+  m.style.position = 'fixed';
+  m.style.left = `${Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8))}px`;
+  m.style.top = `${r.bottom + 6 + h > window.innerHeight - 8 ? Math.max(8, r.top - h - 6) : r.bottom + 6}px`;
+  m.style.right = 'auto';
+  const onDoc = (e) => !m.contains(e.target) && e.target !== anchor && close();
+  const onKey = (e) => e.key === 'Escape' && close();
+  function close() {
+    m.remove();
+    document.removeEventListener('mousedown', onDoc, true);
+    document.removeEventListener('keydown', onKey);
+    window.removeEventListener('scroll', close, true);
+  }
+  m._close = close;
+  setTimeout(() => {
+    document.addEventListener('mousedown', onDoc, true);
+    document.addEventListener('keydown', onKey);
+    window.addEventListener('scroll', close, true);
+  });
+  m.querySelector('a:not(.disabled)')?.focus();
+  return { close };
+}
