@@ -1,0 +1,24 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__Smilo-serverboy__my_access",
+      "mcp__Smilo-serverboy__list_servers",
+      "mcp__Smilo-serverboy__server_health",
+      "mcp__Smilo-serverboy__list_websites",
+      "mcp__Smilo-serverboy__list_website_files",
+      "mcp__Smilo-serverboy__read_website_file",
+      "mcp__Smilo-serverboy__list_databases",
+      "mcp__Smilo-serverboy__list_collections",
+      "mcp__Smilo-serverboy__find_documents",
+      "mcp__Smilo-serverboy__list_apis",
+      "mcp__Smilo-serverboy__diagnose_api",
+      "mcp__Smilo-serverboy__list_services",
+      "mcp__Smilo-serverboy__service_logs",
+      "mcp__Smilo-serverboy__list_node_apps",
+      "mcp__Smilo-serverboy__node_app_logs",
+      "mcp__Smilo-serverboy__backups_status",
+      "mcp__Smilo-serverboy__task_status",
+      "mcp__Smilo-serverboy__website_backend"
+    ]
+  }
+}
